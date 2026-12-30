@@ -8,10 +8,6 @@ on:
         required: false
         default: 'true'
         type: boolean
-  push:
-    paths:
-      - 'supabase/**'
-      - '.github/workflows/deploy-supabase.yml'
 
 permissions:
   contents: read
