@@ -74,6 +74,7 @@ function computeGridColumns(width: number, density: GridDensity): number {
 interface LibraryPosterCardProps {
   item: MediaItem;
   isWatched: boolean;
+  watchedEpCount: number;
   progressPct: number;
   tmdbApiKey: string;
   language: string;
@@ -84,10 +85,22 @@ interface LibraryPosterCardProps {
 }
 
 const LibraryPosterCard: React.FC<LibraryPosterCardProps> = React.memo(
-  ({ item, isWatched, progressPct, tmdbApiKey, language, region, onEnriched, onSelectMedia, onAmbientChange }) => {
+  ({
+    item,
+    isWatched,
+    watchedEpCount,
+    progressPct,
+    tmdbApiKey,
+    language,
+    region,
+    onEnriched,
+    onSelectMedia,
+    onAmbientChange,
+  }) => {
     const cardRef = useLazyTmdbEnrichment(item, tmdbApiKey, onEnriched, language, region);
     const bestSource = item.sources[0];
     const releaseState = getReleaseState(item.releaseDate);
+    const distinctSourceTypes = Array.from(new Set(item.sources.map((s) => s.sourceType)));
 
     return (
       <button
@@ -116,14 +129,25 @@ const LibraryPosterCard: React.FC<LibraryPosterCardProps> = React.memo(
             </span>
           )}
 
-          {isWatched && (
+          {isWatched ? (
             <span
               title="Visto"
-              className="absolute top-2.5 right-2.5 w-6 h-6 rounded-full bg-emerald-500 text-[#090B10] flex items-center justify-center"
+              className="absolute top-2 right-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/95 text-[#06110B] font-semibold text-[10px] shadow-md"
             >
-              <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+              <Check className="w-3 h-3 stroke-[3]" />
+              <span>Visto</span>
             </span>
-          )}
+          ) : watchedEpCount > 0 && item.episodes?.length ? (
+            <span
+              title={`${watchedEpCount} de ${item.episodes.length} episodios vistos`}
+              className="absolute top-2 right-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#090B10]/85 border border-emerald-400/45 text-emerald-300 font-mono text-[10px] font-semibold backdrop-blur-md"
+            >
+              <Check className="w-2.5 h-2.5 stroke-[3]" />
+              <span>
+                {watchedEpCount}/{item.episodes.length}
+              </span>
+            </span>
+          ) : null}
 
           {/* Clean single availability corner badge */}
           {bestSource && (
@@ -136,6 +160,7 @@ const LibraryPosterCard: React.FC<LibraryPosterCardProps> = React.memo(
                 }`}
               >
                 {formatSourceCornerBadge(bestSource)}
+                {distinctSourceTypes.length > 1 ? ` +${distinctSourceTypes.length - 1}` : ''}
               </span>
             </div>
           )}
@@ -732,6 +757,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   >
                     {rowItems.map((item) => {
                       const isWatched = activeProfile.watchedMediaIds.includes(item.id);
+                      const watchedEpCount =
+                        item.kind === 'series' && item.episodes?.length
+                          ? item.episodes.filter((ep) => activeProfile.watchedEpisodeIds.includes(ep.id)).length
+                          : 0;
                       const prog = activeProfile.progress[item.id];
                       const pct =
                         prog && !prog.completed && prog.durationSec > 0
@@ -742,6 +771,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           key={item.id}
                           item={item}
                           isWatched={isWatched}
+                          watchedEpCount={watchedEpCount}
                           progressPct={pct}
                           tmdbApiKey={state.settings.tmdbApiKey}
                           language={state.settings.language || 'es-ES'}

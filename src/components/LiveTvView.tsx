@@ -38,6 +38,10 @@ import {
 import { ChannelManagerModal } from './ChannelManagerModal';
 import { HlsVideo } from './HlsVideo';
 import { ChannelLogo } from './MediaArtwork';
+import {
+  getChannelBrandFallback,
+  resolveChannelLogoCandidates,
+} from '../utils/channelLogoResolver';
 
 interface LiveTvViewProps {
   onOpenFullscreen: (channel: LiveChannel) => void;
@@ -96,37 +100,53 @@ function getChannelInitials(name: string): string {
 }
 
 /**
- * Large, centered Movistar Plus+ style channel logo inside a 16:9 broadcast card stage.
+ * Large, centered TiviMate / Movistar Plus+ style channel logo inside a 16:9 broadcast stage.
+ * Automatically tries the playlist logo, then verified official channel logos (Cuatro, La 1,
+ * Antena 3, Telecinco, laSexta, Movistar+, DAZN, etc.) with referrerPolicy="no-referrer",
+ * and falls back cleanly to a recognizable branded broadcast emblem.
  */
 const ChannelStageLogo: React.FC<{ name: string; logo?: string; color: string }> = React.memo(
   ({ name, logo, color }) => {
-    const [imgError, setImgError] = useState(false);
+    const candidates = useMemo(
+      () => resolveChannelLogoCandidates(name, logo),
+      [name, logo]
+    );
+    const [candidateIdx, setCandidateIdx] = useState(0);
 
     useEffect(() => {
-      setImgError(false);
-    }, [logo]);
+      setCandidateIdx(0);
+    }, [name, logo]);
 
-    if (logo && !imgError) {
+    const activeUrl = candidates[candidateIdx];
+    const brand = useMemo(() => getChannelBrandFallback(name), [name]);
+
+    if (activeUrl) {
       return (
         <img
-          src={logo}
+          src={activeUrl}
           alt={name}
           loading="lazy"
           decoding="async"
-          onError={() => setImgError(true)}
+          referrerPolicy="no-referrer"
+          onError={() => setCandidateIdx((idx) => idx + 1)}
           className="max-w-[66%] max-h-[58%] object-contain drop-shadow-[0_6px_18px_rgba(0,0,0,0.65)] transition-transform duration-300 group-hover:scale-105 select-none"
         />
       );
     }
 
+    const bgAccent = brand?.bg || color;
+    const ringAccent = brand?.accent || color;
+    const label = brand?.label || getChannelInitials(name);
+
     return (
       <div
-        className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl flex items-center justify-center font-display font-extrabold text-xl sm:text-2xl tracking-tight text-white shadow-xl border border-white/15 select-none"
+        className="min-w-[74px] max-w-[78%] h-16 sm:h-20 px-4 rounded-2xl flex items-center justify-center font-display font-extrabold text-lg sm:text-2xl tracking-tight text-white shadow-xl border select-none"
         style={{
-          background: `linear-gradient(135deg, ${color}55 0%, #0D1628 100%)`,
+          background: `linear-gradient(135deg, ${bgAccent}CC 0%, #0B1222 100%)`,
+          borderColor: `${ringAccent}66`,
         }}
       >
-        {getChannelInitials(name)}
+        <span className="truncate">{label}</span>
       </div>
     );
   }

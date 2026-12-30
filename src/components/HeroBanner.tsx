@@ -35,9 +35,11 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   const { activeProfile, toggleWatchlist } = useMediaStore();
   const [index, setIndex] = useState(0);
   const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
+  const [hovered, setHovered] = useState(false);
   const popoverRef = useRef<HTMLDivElement>(null);
 
-  const safeIndex = items.length ? index % items.length : 0;
+  const slideCount = Math.min(items.length, 5);
+  const safeIndex = slideCount ? index % slideCount : 0;
   const activeItem = items[safeIndex];
 
   useEffect(() => {
@@ -49,6 +51,15 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   useEffect(() => {
     setSourceMenuOpen(false);
   }, [safeIndex]);
+
+  // Netflix/Disney+ style smooth 8s hero showcase rotation (pauses on hover or open menu)
+  useEffect(() => {
+    if (slideCount <= 1 || hovered || sourceMenuOpen) return;
+    const timer = window.setInterval(() => {
+      setIndex((i) => (i + 1) % slideCount);
+    }, 8000);
+    return () => window.clearInterval(timer);
+  }, [slideCount, hovered, sourceMenuOpen]);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -74,6 +85,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   }
 
   const inWatchlist = activeProfile.watchlistIds.includes(activeItem.id);
+  const isWatched = activeProfile.watchedMediaIds.includes(activeItem.id);
   const winningSource = activeItem.sources[0];
   const hasPlayableSource = Boolean(winningSource);
   const releaseState = getReleaseState(activeItem.releaseDate);
@@ -84,6 +96,8 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   return (
     <section
       aria-label="Contenido destacado"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
       className="relative w-full min-h-[540px] lg:min-h-[630px] flex items-end overflow-hidden"
     >
       {/* Full-bleed Backdrop */}
@@ -142,6 +156,15 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
             )}
             <span aria-hidden="true" className="text-slate-500">·</span>
             <span>{activeItem.ageRating}</span>
+            {isWatched && (
+              <>
+                <span aria-hidden="true" className="text-slate-500">·</span>
+                <span className="inline-flex items-center gap-1 text-emerald-300 font-semibold">
+                  <Check className="w-3.5 h-3.5 stroke-[3]" />
+                  <span>Visto</span>
+                </span>
+              </>
+            )}
           </div>
 
           <h1

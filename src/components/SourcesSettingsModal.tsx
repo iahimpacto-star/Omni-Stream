@@ -1181,6 +1181,74 @@ export const SourcesSettingsModal: React.FC<SourcesSettingsModalProps> = ({
                 </form>
               </div>
 
+              {/* Netflix / Disney+ Style Playback & Discovery Experience Preferences */}
+              <div
+                data-testid="playback-experience-settings"
+                className="p-5 rounded-xl bg-[#121620] border border-white/[0.08] space-y-3.5"
+              >
+                <div>
+                  <h3 className="font-display text-sm font-bold text-white">
+                    Experiencia de reproducción (Netflix / Disney+)
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Controla la reproducción continua de series, el salto de intros y la visibilidad de títulos ya vistos.
+                  </p>
+                </div>
+
+                <div className="space-y-2.5">
+                  <label className="flex items-start justify-between gap-4 p-3 rounded-xl bg-[#090B10] border border-white/[0.07] cursor-pointer hover:border-white/20 transition-colors">
+                    <div>
+                      <div className="text-xs font-semibold text-white">
+                        Reproducir siguiente episodio automáticamente (cuenta atrás de 5 s)
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        Al terminar un capítulo, lanza el siguiente a los 5 segundos incluso saltando de temporada.
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={state.settings.autoPlayNextEpisode !== false}
+                      onChange={(e) => updateSettings({ autoPlayNextEpisode: e.target.checked })}
+                      className="mt-0.5 w-4 h-4 accent-sky-400 shrink-0 cursor-pointer"
+                    />
+                  </label>
+
+                  <label className="flex items-start justify-between gap-4 p-3 rounded-xl bg-[#090B10] border border-white/[0.07] cursor-pointer hover:border-white/20 transition-colors">
+                    <div>
+                      <div className="text-xs font-semibold text-white">
+                        Saltar intros automáticamente
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        Cuando el episodio incluya marca de introducción, avanza automáticamente al inicio del capítulo.
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(state.settings.autoSkipIntro)}
+                      onChange={(e) => updateSettings({ autoSkipIntro: e.target.checked })}
+                      className="mt-0.5 w-4 h-4 accent-sky-400 shrink-0 cursor-pointer"
+                    />
+                  </label>
+
+                  <label className="flex items-start justify-between gap-4 p-3 rounded-xl bg-[#090B10] border border-white/[0.07] cursor-pointer hover:border-white/20 transition-colors">
+                    <div>
+                      <div className="text-xs font-semibold text-white">
+                        Ocultar películas y series ya vistas en Inicio
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        Mantiene las filas de descubrimiento frescas con títulos pendientes (se siguen viendo en Películas y Series con su insignia «Visto»).
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(state.settings.hideWatchedInHome)}
+                      onChange={(e) => updateSettings({ hideWatchedInHome: e.target.checked })}
+                      className="mt-0.5 w-4 h-4 accent-sky-400 shrink-0 cursor-pointer"
+                    />
+                  </label>
+                </div>
+              </div>
+
               {/* Account, E2EE Sync, Platform Mode, PIN Lock, Diagnostics & 2-Mode Secure Backups */}
               <SecurityDiagnosticsPanel
                 onShowMessage={showMsg}

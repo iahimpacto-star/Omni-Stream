@@ -15,7 +15,7 @@ interface MediaRowProps {
   title: string;
   subtitle?: string;
   items: MediaItem[];
-  variant?: 'poster' | 'continue' | 'upcoming';
+  variant?: 'poster' | 'continue' | 'upcoming' | 'top10';
   actionLabel?: string;
   onActionClick?: () => void;
   onSelect: (item: MediaItem) => void;
@@ -92,15 +92,21 @@ export const MediaRow: React.FC<MediaRowProps> = ({
         <div
           ref={scrollRef}
           data-focus-row={title}
-          className="flex gap-4 overflow-x-auto no-scrollbar scroll-smooth px-4 sm:px-8 py-2"
+          className={`flex overflow-x-auto no-scrollbar scroll-smooth px-4 sm:px-8 py-2 ${
+            variant === 'top10' ? 'gap-6' : 'gap-4'
+          }`}
         >
-          {items.map((item) => {
+          {items.map((item, idx) => {
             const progress = activeProfile.progress[item.id];
             const pct =
               progress && progress.durationSec > 0
                 ? Math.min(100, Math.max(4, Math.round((progress.currentTimeSec / progress.durationSec) * 100)))
                 : 0;
             const isWatched = activeProfile.watchedMediaIds.includes(item.id);
+            const watchedEpCount =
+              item.kind === 'series' && item.episodes?.length
+                ? item.episodes.filter((ep) => activeProfile.watchedEpisodeIds.includes(ep.id)).length
+                : 0;
             const bestSource = item.sources[0];
             const releaseState = getReleaseState(item.releaseDate);
             const remainingSec = progress ? Math.max(0, progress.durationSec - progress.currentTimeSec) : 0;
@@ -169,6 +175,9 @@ export const MediaRow: React.FC<MediaRowProps> = ({
               );
             }
 
+            const isTop10 = variant === 'top10';
+            const distinctSourceTypes = Array.from(new Set(item.sources.map((s) => s.sourceType)));
+
             return (
               <button
                 key={item.id}
@@ -176,83 +185,112 @@ export const MediaRow: React.FC<MediaRowProps> = ({
                 data-focusable="true"
                 onClick={() => onSelect(item)}
                 onMouseEnter={() => onHoverAmbient?.(item.ambientColor)}
-                className="group/card relative w-[162px] sm:w-[192px] shrink-0 text-left rounded-xl transition-transform duration-200 hover:scale-[1.03] cursor-pointer focus-visible:scale-[1.03]"
+                className={`group/card relative shrink-0 text-left rounded-xl transition-transform duration-200 hover:scale-[1.03] cursor-pointer focus-visible:scale-[1.03] ${
+                  isTop10 ? 'flex items-end pl-9 sm:pl-12 w-[198px] sm:w-[238px]' : 'w-[162px] sm:w-[192px]'
+                }`}
               >
-                <div className="relative aspect-[2/3] rounded-xl overflow-hidden bg-[#121620] border border-white/[0.08] group-hover/card:border-white/30 transition-colors">
-                  <MediaArtwork
-                    src={item.poster}
-                    alt={item.title}
-                    title={item.title}
-                    subtitle={`${item.year} · ${item.genres[0] || ''}`}
-                    palette={item.artworkPalette}
-                    variant="poster"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-[#090B10]/85 via-transparent to-transparent opacity-80" />
+                {isTop10 && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none select-none absolute left-0 bottom-10 font-display font-black leading-none tracking-tighter text-[5.4rem] sm:text-[6.8rem] text-[#0C101A] z-0"
+                    style={{
+                      WebkitTextStroke: '2px rgba(255,255,255,0.42)',
+                      textShadow: '0 8px 24px rgba(0,0,0,0.85)',
+                    }}
+                  >
+                    {idx + 1}
+                  </span>
+                )}
 
-                  {/* Upcoming countdown pill */}
-                  {(variant === 'upcoming' || releaseState.isUpcoming) && releaseState.countdownPill && (
-                    <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-amber-400 text-[#090B10] font-mono text-[10px] font-bold shadow">
-                      {releaseState.countdownPill}
-                    </span>
-                  )}
+                <div className="relative z-10 w-full">
+                  <div className="relative aspect-[2/3] rounded-xl overflow-hidden bg-[#121620] border border-white/[0.08] group-hover/card:border-white/30 transition-colors">
+                    <MediaArtwork
+                      src={item.poster}
+                      alt={item.title}
+                      title={item.title}
+                      subtitle={`${item.year} · ${item.genres[0] || ''}`}
+                      palette={item.artworkPalette}
+                      variant="poster"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-[#090B10]/85 via-transparent to-transparent opacity-80" />
 
-                  {/* Subtle top-right watched check */}
-                  {isWatched && (
-                    <span
-                      title="Visto"
-                      className="absolute top-2.5 right-2.5 w-6 h-6 rounded-full bg-emerald-500/90 text-[#090B10] flex items-center justify-center"
-                    >
-                      <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-                    </span>
-                  )}
-
-                  {/* Clean single corner availability badge when matched in user's local sources */}
-                  {bestSource && (
-                    <div className="absolute bottom-2.5 left-2.5 right-2.5 flex items-center justify-between gap-1.5">
-                      <span
-                        className={`font-mono text-[10px] font-semibold backdrop-blur-md px-2 py-0.5 rounded border truncate ${
-                          isLowQualityStream(bestSource)
-                            ? 'bg-amber-950/85 border-amber-400/35 text-amber-200'
-                            : 'bg-black/75 border-white/15 text-sky-200'
-                        }`}
-                      >
-                        {formatSourceCornerBadge(bestSource)}
+                    {/* Upcoming countdown badge */}
+                    {(variant === 'upcoming' || releaseState.isUpcoming) && releaseState.countdownPill && (
+                      <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-amber-400 text-[#090B10] font-mono text-[10px] font-bold shadow">
+                        {releaseState.countdownPill}
                       </span>
-                    </div>
-                  )}
+                    )}
 
-                  {pct > 0 && !progress?.completed && (
-                    <div className="absolute bottom-0 inset-x-0 h-1 bg-white/20">
-                      <div className="h-full bg-sky-400" style={{ width: `${pct}%` }} />
-                    </div>
-                  )}
-                </div>
+                    {/* Unmistakable Visto / Episodes progress badge */}
+                    {isWatched ? (
+                      <span
+                        title="Visto"
+                        className="absolute top-2 right-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/95 text-[#06110B] font-semibold text-[10px] shadow-md"
+                      >
+                        <Check className="w-3 h-3 stroke-[3]" />
+                        <span>Visto</span>
+                      </span>
+                    ) : watchedEpCount > 0 && item.episodes?.length ? (
+                      <span
+                        title={`${watchedEpCount} de ${item.episodes.length} episodios vistos`}
+                        className="absolute top-2 right-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#090B10]/85 border border-emerald-400/45 text-emerald-300 font-mono text-[10px] font-semibold backdrop-blur-md"
+                      >
+                        <Check className="w-2.5 h-2.5 stroke-[3]" />
+                        <span>
+                          {watchedEpCount}/{item.episodes.length}
+                        </span>
+                      </span>
+                    ) : null}
 
-                <div className="mt-2.5 px-0.5">
-                  <h3 className="font-display text-sm font-semibold text-slate-100 group-hover/card:text-white truncate">
-                    {item.title}
-                  </h3>
-                  {variant === 'upcoming' || releaseState.isUpcoming ? (
-                    <div className="text-xs text-amber-300/90 mt-0.5 truncate">
-                      {releaseState.formattedDateEs || item.releaseDate || item.year}
-                    </div>
-                  ) : (
-                    <div className="flex items-center gap-1.5 text-xs text-slate-400 mt-0.5">
-                      <span className="font-mono tabular-nums">{item.year}</span>
-                      {item.rating > 0 && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="text-amber-400 font-mono tabular-nums">★ {item.rating.toFixed(1)}</span>
-                        </>
-                      )}
-                      {item.sources.length > 1 && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="text-slate-300">{item.sources.length} fuentes</span>
-                        </>
-                      )}
-                    </div>
-                  )}
+                    {/* Clean single corner availability badge when matched in user's local sources */}
+                    {bestSource && (
+                      <div className="absolute bottom-2.5 left-2.5 right-2.5 flex items-center justify-between gap-1.5">
+                        <span
+                          className={`font-mono text-[10px] font-semibold backdrop-blur-md px-2 py-0.5 rounded border truncate ${
+                            isLowQualityStream(bestSource)
+                              ? 'bg-amber-950/85 border-amber-400/35 text-amber-200'
+                              : 'bg-black/75 border-white/15 text-sky-200'
+                          }`}
+                        >
+                          {formatSourceCornerBadge(bestSource)}
+                          {distinctSourceTypes.length > 1 ? ` +${distinctSourceTypes.length - 1}` : ''}
+                        </span>
+                      </div>
+                    )}
+
+                    {pct > 0 && !progress?.completed && (
+                      <div className="absolute bottom-0 inset-x-0 h-1 bg-white/20">
+                        <div className="h-full bg-sky-400" style={{ width: `${pct}%` }} />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="mt-2.5 px-0.5">
+                    <h3 className="font-display text-sm font-semibold text-slate-100 group-hover/card:text-white truncate">
+                      {item.title}
+                    </h3>
+                    {variant === 'upcoming' || releaseState.isUpcoming ? (
+                      <div className="text-xs text-amber-300/90 mt-0.5 truncate">
+                        {releaseState.formattedDateEs || item.releaseDate || item.year}
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-1.5 text-xs text-slate-400 mt-0.5">
+                        <span className="font-mono tabular-nums">{item.year}</span>
+                        {item.rating > 0 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-amber-400 font-mono tabular-nums">★ {item.rating.toFixed(1)}</span>
+                          </>
+                        )}
+                        {item.sources.length > 1 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-slate-300">{item.sources.length} fuentes</span>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </button>
             );

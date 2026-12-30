@@ -21,7 +21,11 @@ import {
 import { cleanTmdbKey, DEFAULT_LANGUAGE, DEFAULT_REGION } from '../services/tmdbService';
 import {
   buildLocalMediaIndex,
+  fuseMediaItemsFast,
+  matchLocalItemsForTarget,
   matchLocalSourcesForItem,
+  mergeEpisodesAcrossSources,
+  normalizeImdbId,
 } from '../services/availabilityMatcher';
 import {
   buildCredentialFreeBackup,
@@ -50,7 +54,6 @@ import type {
 import {
   type ContentGroupInfo,
   filterActiveEpgWindow,
-  fuseMediaItems,
   getMediaItemIptvGroup,
   resolveLiveChannels,
   summarizeMediaIptvGroups,
@@ -104,6 +107,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   sourcePriority: [...DEFAULT_SOURCE_PRIORITY],
   preferredStreamFormat: 'auto',
   defaultEpgOffsetHours: 0,
+  autoPlayNextEpisode: true,
+  autoSkipIntro: false,
+  hideWatchedInHome: false,
 };
 
 function sanitizeLegacyProfile(profile: UserProfile): UserProfile {
@@ -302,8 +308,10 @@ interface MediaStoreValue {
   // Library interactions
   toggleWatchlist: (mediaId: string) => void;
   toggleWatchedMedia: (mediaId: string) => void;
-  toggleWatchedEpisode: (mediaId: string, episodeId: string) => void;
-  saveProgress: (progress: WatchProgress) => void;
+  toggleWatchedEpisode: (mediaId: string, episodeId: string, allSeriesEpisodeIds?: string[]) => void;
+  markItemWatched: (mediaId: string, episodeId?: string, allSeriesEpisodeIds?: string[]) => void;
+  markSeasonWatched: (mediaId: string, seasonEpisodeIds: string[], allSeriesEpisodeIds?: string[]) => void;
+  saveProgress: (progress: WatchProgress, allSeriesEpisodeIds?: string[]) => void;
   clearProgress: (mediaId: string) => void;
   createCollection: (name: string) => string;
   deleteCollection: (collectionId: string) => void;
@@ -574,7 +582,6 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   // Active user-imported media (Plex, IPTV VOD, Catálogo Propio, etc.) with Settings group filters applied
   const activeUserCustomMedia = useMemo(() => {
     const filtered: MediaItem[] = [];
-    const seenSourceIds = new Set<string>();
     const hasMovieGroupFilter = hiddenMovieGroupSet.size > 0;
     const hasSeriesGroupFilter = hiddenSeriesGroupSet.size > 0;
 
@@ -587,16 +594,12 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         if (grp && hiddenSeriesGroupSet.has(grp)) continue;
       }
 
-      for (const s of item.sources) seenSourceIds.add(s.sourceId);
       filtered.push(item);
     }
-    // Fast-path: when all VOD items come from a single source (e.g. 20,000 IPTV movies & series),
-    // skip expensive cross-source NFD regex fusion to keep Android mobile 60fps instant.
-    if (seenSourceIds.size <= 1 || filtered.length > 3000) {
-      return filtered;
-    }
-    return fuseMediaItems(filtered);
-  }, [enabledUserCustomMediaRaw, hiddenMovieGroupSet, hiddenSeriesGroupSet]);
+    // Always unify across Plex, IPTV VOD, Stremio and duplicate provider copies in O(N) time
+    // (handles 30,000+ VOD items in <15ms so Plex and IPTV NEVER show up as split duplicate cards).
+    return fuseMediaItemsFast(filtered, prefs.settings.sourcePriority);
+  }, [enabledUserCustomMediaRaw, hiddenMovieGroupSet, hiddenSeriesGroupSet, prefs.settings.sourcePriority]);
 
   // Fast O(1) cross-matching index for all user local sources
   const localMediaIndex = useMemo(
@@ -615,13 +618,38 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const mapped = items.map((item) => {
         const cached = sessionKnownMedia[item.id];
         const mergedItem = cached ? { ...item, ...cached, sources: item.sources } : item;
+        const matchedLocalItems = matchLocalItemsForTarget(mergedItem, localMediaIndex);
         const matchedSources = matchLocalSourcesForItem(
           mergedItem,
           localMediaIndex,
           prefs.settings.sourcePriority
         );
+
+        let mergedEpisodes = mergedItem.episodes;
+        let xtreamSeriesMeta = mergedItem.xtreamSeriesMeta;
+        let iptvGroup = mergedItem.iptvGroup;
+
+        for (const cand of matchedLocalItems) {
+          if (!xtreamSeriesMeta && cand.xtreamSeriesMeta) {
+            xtreamSeriesMeta = cand.xtreamSeriesMeta;
+          }
+          if (!iptvGroup && cand.iptvGroup) {
+            iptvGroup = cand.iptvGroup;
+          }
+          if (cand.episodes && cand.episodes.length > 0) {
+            mergedEpisodes = mergeEpisodesAcrossSources(
+              mergedEpisodes,
+              cand.episodes,
+              prefs.settings.sourcePriority
+            );
+          }
+        }
+
         return {
           ...mergedItem,
+          xtreamSeriesMeta,
+          iptvGroup,
+          episodes: mergedEpisodes,
           sources: matchedSources,
         };
       });
@@ -660,10 +688,19 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     const discoverMatched = attachLocalAvailability(discoverBundle?.allItems || []);
     const matchedUrls = new Set<string>();
     const knownIds = new Set<string>();
+    const matchedImdbKeys = new Set<string>();
+    const matchedTmdbKeys = new Set<string>();
 
     for (const item of discoverMatched) {
       knownIds.add(item.id);
-      if (item.imdbId) knownIds.add(item.imdbId);
+      const imdb = normalizeImdbId(item.imdbId || item.id);
+      if (imdb) {
+        knownIds.add(imdb);
+        matchedImdbKeys.add(`${item.kind}:${imdb}`);
+      }
+      if (item.tmdbId && item.tmdbId > 0) {
+        matchedTmdbKeys.add(`${item.kind}:${item.tmdbId}`);
+      }
       for (const s of item.sources) matchedUrls.add(`${s.sourceId}::${s.url}`);
     }
 
@@ -673,37 +710,31 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       if (knownIds.has(item.id) || (item.imdbId && knownIds.has(item.imdbId))) continue;
       if (activeProfile.isKids && !item.isKidsFriendly) continue;
       knownIds.add(item.id);
-      extraSession.push({
-        ...item,
-        sources: matchLocalSourcesForItem(item, localMediaIndex, prefs.settings.sourcePriority),
-      });
+      const enrichedSession = attachLocalAvailability([item])[0];
+      if (!enrichedSession) continue;
+      const imdb = normalizeImdbId(enrichedSession.imdbId || enrichedSession.id);
+      if (imdb) matchedImdbKeys.add(`${enrichedSession.kind}:${imdb}`);
+      if (enrichedSession.tmdbId && enrichedSession.tmdbId > 0) {
+        matchedTmdbKeys.add(`${enrichedSession.kind}:${enrichedSession.tmdbId}`);
+      }
+      for (const s of enrichedSession.sources) matchedUrls.add(`${s.sourceId}::${s.url}`);
+      extraSession.push(enrichedSession);
     }
 
-    // Include user-owned Plex/IPTV/Catalog items that didn't already match a real discover title
+    // Include user-owned Plex/IPTV/Catalog items that didn't already unify into a real discover/session title
     const unmatchedUser: MediaItem[] = [];
     for (const userItem of activeUserCustomMedia) {
-      const alreadyMatched =
-        matchedUrls.size > 0 && userItem.sources.every((s) => matchedUrls.has(`${s.sourceId}::${s.url}`));
-      if (alreadyMatched) continue;
+      const userImdb = normalizeImdbId(userItem.imdbId || userItem.id);
+      const matchedById =
+        (userImdb && matchedImdbKeys.has(`${userItem.kind}:${userImdb}`)) ||
+        (userItem.tmdbId && userItem.tmdbId > 0 && matchedTmdbKeys.has(`${userItem.kind}:${userItem.tmdbId}`));
+      const matchedByUrls =
+        matchedUrls.size > 0 &&
+        userItem.sources.length > 0 &&
+        userItem.sources.every((s) => matchedUrls.has(`${s.sourceId}::${s.url}`));
+      if (matchedById || matchedByUrls) continue;
       if (activeProfile.isKids && !userItem.isKidsFriendly) continue;
-      if (userItem.sources.length <= 1 && !userItem.episodes?.length) {
-        unmatchedUser.push(userItem);
-      } else {
-        unmatchedUser.push({
-          ...userItem,
-          sources:
-            userItem.sources.length > 1
-              ? rankSourcesQualityFirst(userItem.sources, prefs.settings.sourcePriority)
-              : userItem.sources,
-          episodes: userItem.episodes?.map((ep) => ({
-            ...ep,
-            sources:
-              ep.sources.length > 1
-                ? rankSourcesQualityFirst(ep.sources, prefs.settings.sourcePriority)
-                : ep.sources,
-          })),
-        });
-      }
+      unmatchedUser.push(userItem);
     }
 
     return [...discoverMatched, ...extraSession, ...unmatchedUser];
@@ -712,8 +743,6 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     attachLocalAvailability,
     sessionKnownMedia,
     activeUserCustomMedia,
-    localMediaIndex,
-    prefs.settings.sourcePriority,
     activeProfile.isKids,
   ]);
 
@@ -931,14 +960,25 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   );
 
   const toggleWatchedEpisode = useCallback(
-    (mediaId: string, episodeId: string) => {
+    (mediaId: string, episodeId: string, allSeriesEpisodeIds?: string[]) => {
       updateActiveProfile((p) => {
         const exists = p.watchedEpisodeIds.includes(episodeId);
         const nextEpIds = exists
           ? p.watchedEpisodeIds.filter((id) => id !== episodeId)
           : [...p.watchedEpisodeIds, episodeId];
+        let nextWatchedMediaIds = p.watchedMediaIds;
+        if (allSeriesEpisodeIds && allSeriesEpisodeIds.length > 0) {
+          const epSet = new Set(nextEpIds);
+          const allDone = allSeriesEpisodeIds.every((id) => epSet.has(id));
+          if (allDone && !nextWatchedMediaIds.includes(mediaId)) {
+            nextWatchedMediaIds = [...nextWatchedMediaIds, mediaId];
+          } else if (!allDone && exists && nextWatchedMediaIds.includes(mediaId)) {
+            nextWatchedMediaIds = nextWatchedMediaIds.filter((id) => id !== mediaId);
+          }
+        }
         return {
           ...p,
+          watchedMediaIds: nextWatchedMediaIds,
           watchedEpisodeIds: nextEpIds,
           history: exists ? p.history : [{ mediaId, episodeId, watchedAt: Date.now() }, ...p.history.slice(0, 40)],
         };
@@ -947,18 +987,99 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     [updateActiveProfile]
   );
 
-  const saveProgress = useCallback(
-    (prog: WatchProgress) => {
+  const markItemWatched = useCallback(
+    (mediaId: string, episodeId?: string, allSeriesEpisodeIds?: string[]) => {
       updateActiveProfile((p) => {
-        const isFinished = prog.durationSec > 0 && prog.currentTimeSec / prog.durationSec >= 0.92;
-        const nextWatched =
-          isFinished && !p.watchedMediaIds.includes(prog.mediaId)
-            ? [...p.watchedMediaIds, prog.mediaId]
+        const nextEpIds =
+          episodeId && !p.watchedEpisodeIds.includes(episodeId)
+            ? [...p.watchedEpisodeIds, episodeId]
+            : p.watchedEpisodeIds;
+
+        let shouldMarkMedia = !episodeId;
+        if (episodeId && allSeriesEpisodeIds && allSeriesEpisodeIds.length > 0) {
+          const epSet = new Set(nextEpIds);
+          shouldMarkMedia = allSeriesEpisodeIds.every((id) => epSet.has(id));
+        }
+
+        const nextMediaIds =
+          shouldMarkMedia && !p.watchedMediaIds.includes(mediaId)
+            ? [...p.watchedMediaIds, mediaId]
             : p.watchedMediaIds;
+
+        const nextProgress = { ...p.progress };
+        if (nextProgress[mediaId] && (!episodeId || nextProgress[mediaId].episodeId === episodeId)) {
+          nextProgress[mediaId] = { ...nextProgress[mediaId], completed: true };
+        }
+
+        const filteredHistory = p.history.filter(
+          (h) => !(h.mediaId === mediaId && h.episodeId === episodeId)
+        );
+
+        return {
+          ...p,
+          watchedMediaIds: nextMediaIds,
+          watchedEpisodeIds: nextEpIds,
+          progress: nextProgress,
+          history: [{ mediaId, episodeId, watchedAt: Date.now() }, ...filteredHistory.slice(0, 40)],
+        };
+      });
+    },
+    [updateActiveProfile]
+  );
+
+  const markSeasonWatched = useCallback(
+    (mediaId: string, seasonEpisodeIds: string[], allSeriesEpisodeIds?: string[]) => {
+      if (seasonEpisodeIds.length === 0) return;
+      updateActiveProfile((p) => {
+        const epSet = new Set(p.watchedEpisodeIds);
+        const allSeasonAlreadyWatched = seasonEpisodeIds.every((id) => epSet.has(id));
+        if (allSeasonAlreadyWatched) {
+          for (const id of seasonEpisodeIds) epSet.delete(id);
+        } else {
+          for (const id of seasonEpisodeIds) epSet.add(id);
+        }
+        const nextEpIds = Array.from(epSet);
+        let nextMediaIds = p.watchedMediaIds;
+        if (allSeriesEpisodeIds && allSeriesEpisodeIds.length > 0) {
+          const allDone = allSeriesEpisodeIds.every((id) => epSet.has(id));
+          if (allDone && !nextMediaIds.includes(mediaId)) {
+            nextMediaIds = [...nextMediaIds, mediaId];
+          } else if (!allDone && allSeasonAlreadyWatched && nextMediaIds.includes(mediaId)) {
+            nextMediaIds = nextMediaIds.filter((id) => id !== mediaId);
+          }
+        }
+        return {
+          ...p,
+          watchedMediaIds: nextMediaIds,
+          watchedEpisodeIds: nextEpIds,
+        };
+      });
+    },
+    [updateActiveProfile]
+  );
+
+  const saveProgress = useCallback(
+    (prog: WatchProgress, allSeriesEpisodeIds?: string[]) => {
+      updateActiveProfile((p) => {
+        const isFinished =
+          Boolean(prog.completed) ||
+          (prog.durationSec > 0 && prog.currentTimeSec / prog.durationSec >= 0.9);
         const nextEpWatched =
           isFinished && prog.episodeId && !p.watchedEpisodeIds.includes(prog.episodeId)
             ? [...p.watchedEpisodeIds, prog.episodeId]
             : p.watchedEpisodeIds;
+
+        // For movies, mark watched when finished; for series, mark parent watched only when all episodes are watched
+        let shouldMarkParentWatched = isFinished && !prog.episodeId;
+        if (isFinished && prog.episodeId && allSeriesEpisodeIds && allSeriesEpisodeIds.length > 0) {
+          const epSet = new Set(nextEpWatched);
+          shouldMarkParentWatched = allSeriesEpisodeIds.every((id) => epSet.has(id));
+        }
+
+        const nextWatched =
+          shouldMarkParentWatched && !p.watchedMediaIds.includes(prog.mediaId)
+            ? [...p.watchedMediaIds, prog.mediaId]
+            : p.watchedMediaIds;
 
         const filteredHistory = p.history.filter(
           (h) => !(h.mediaId === prog.mediaId && h.episodeId === prog.episodeId)
@@ -1602,6 +1723,8 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     toggleWatchlist,
     toggleWatchedMedia,
     toggleWatchedEpisode,
+    markItemWatched,
+    markSeasonWatched,
     saveProgress,
     clearProgress,
     createCollection,

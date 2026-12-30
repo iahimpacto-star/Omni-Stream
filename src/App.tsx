@@ -20,11 +20,13 @@ import { VideoPlayerModal } from './components/VideoPlayerModal';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { MediaStoreProvider, useMediaStore } from './context/MediaStore';
 import { PlatformProvider, usePlatform } from './context/PlatformContext';
+import { Play } from 'lucide-react';
 import {
   isNativeUniversalPlayerAvailable,
   launchNativeUniversalPlayer,
   subscribeNativePlayerEvents,
 } from './services/nativePlayerBridge';
+import { getNextEpisodeAcrossSeasons } from './services/availabilityMatcher';
 import { isPinEnabled } from './services/pinLockService';
 import type { Episode, LiveChannel, MediaItem, NavTab, PlaybackSession, StreamSource } from './types/media';
 
@@ -73,10 +75,23 @@ const OmniStreamShell: React.FC = () => {
     recordChannelWatch,
     toggleFavoriteChannel,
     saveProgress,
+    markItemWatched,
     getSmartOrderedSources,
     applyRemoteVault,
   } = useMediaStore();
-  const activeNativeVodRef = useRef<{ mediaId: string; episodeId?: string; sourceId: string } | null>(null);
+  const activeNativeVodRef = useRef<{
+    mediaId: string;
+    episodeId?: string;
+    sourceId: string;
+    item?: MediaItem;
+    episode?: Episode;
+  } | null>(null);
+  const [nativeUpNext, setNativeUpNext] = useState<{
+    item: MediaItem;
+    nextEpisode: Episode;
+    isNewSeason: boolean;
+    secondsLeft: number;
+  } | null>(null);
 
   const [showAppShell, setShowAppShell] = useState<boolean>(() => shouldOpenWebAppDirectly());
   const [activeTab, setActiveTab] = useState<NavTab>(() => (Capacitor.isNativePlatform() ? 'live' : 'home'));
@@ -160,32 +175,70 @@ const OmniStreamShell: React.FC = () => {
       onProgress: ({ currentTimeSec, durationSec }) => {
         const vod = activeNativeVodRef.current;
         if (vod && durationSec > 0 && currentTimeSec > 0) {
-          saveProgress({
-            mediaId: vod.mediaId,
-            episodeId: vod.episodeId,
-            sourceId: vod.sourceId,
-            currentTimeSec,
-            durationSec,
-            updatedAt: Date.now(),
-          });
+          const allEpIds = vod.item?.episodes?.map((e) => e.id);
+          saveProgress(
+            {
+              mediaId: vod.mediaId,
+              episodeId: vod.episodeId,
+              sourceId: vod.sourceId,
+              currentTimeSec,
+              durationSec,
+              updatedAt: Date.now(),
+            },
+            allEpIds
+          );
         }
       },
       onClosed: ({ currentTimeSec, durationSec }) => {
         const vod = activeNativeVodRef.current;
-        if (vod && durationSec && durationSec > 0 && currentTimeSec && currentTimeSec > 0) {
-          saveProgress({
-            mediaId: vod.mediaId,
-            episodeId: vod.episodeId,
-            sourceId: vod.sourceId,
-            currentTimeSec,
-            durationSec,
-            updatedAt: Date.now(),
-          });
+        if (vod) {
+          const allEpIds = vod.item?.episodes?.map((e) => e.id);
+          const finished =
+            Boolean(durationSec && durationSec > 0 && currentTimeSec && currentTimeSec / durationSec >= 0.9);
+          if (durationSec && durationSec > 0 && currentTimeSec && currentTimeSec > 0) {
+            saveProgress(
+              {
+                mediaId: vod.mediaId,
+                episodeId: vod.episodeId,
+                sourceId: vod.sourceId,
+                currentTimeSec,
+                durationSec,
+                updatedAt: Date.now(),
+                completed: finished || undefined,
+              },
+              allEpIds
+            );
+          }
+          if (finished) {
+            markItemWatched(vod.mediaId, vod.episodeId, allEpIds);
+            if (
+              vod.item &&
+              vod.episode &&
+              state.settings.autoPlayNextEpisode !== false
+            ) {
+              const nextEp = getNextEpisodeAcrossSeasons(vod.item.episodes, vod.episode);
+              if (nextEp) {
+                setNativeUpNext({
+                  item: vod.item,
+                  nextEpisode: nextEp,
+                  isNewSeason: nextEp.seasonNumber > vod.episode.seasonNumber,
+                  secondsLeft: 5,
+                });
+              }
+            }
+          }
         }
         activeNativeVodRef.current = null;
       },
     });
-  }, [recordChannelWatch, toggleFavoriteChannel, saveProgress, state.favoriteChannelLists]);
+  }, [
+    recordChannelWatch,
+    toggleFavoriteChannel,
+    saveProgress,
+    markItemWatched,
+    state.favoriteChannelLists,
+    state.settings.autoPlayNextEpisode,
+  ]);
 
   // Tiered Android hardware Back button handler (Player > Modals > Non-home tab > Double-press Exit)
   useEffect(() => {
@@ -242,6 +295,70 @@ const OmniStreamShell: React.FC = () => {
     [requestPinProtectedAction]
   );
 
+  const handlePlayMedia = useCallback(
+    (item: MediaItem, source?: StreamSource, episode?: Episode) => {
+      const targetEpisode = episode || (item.kind === 'series' ? item.episodes?.[0] : undefined);
+      const ranked = getSmartOrderedSources(targetEpisode?.sources?.length ? targetEpisode.sources : item.sources);
+      const candidateSource = source || ranked[0];
+      if (!candidateSource || candidateSource.url.startsWith('xtream-series://')) {
+        setDetailItem(item);
+        return;
+      }
+      setDetailItem(null);
+
+      if (isNativeUniversalPlayerAvailable()) {
+        const existingProg = activeProfile.progress[item.id];
+        const resumeSec =
+          existingProg &&
+          !existingProg.completed &&
+          (!targetEpisode || !existingProg.episodeId || existingProg.episodeId === targetEpisode.id) &&
+          existingProg.currentTimeSec > 10
+            ? Math.floor(existingProg.currentTimeSec)
+            : 0;
+        activeNativeVodRef.current = {
+          mediaId: item.id,
+          episodeId: targetEpisode?.id,
+          sourceId: candidateSource.sourceId,
+          item,
+          episode: targetEpisode,
+        };
+        const launched = launchNativeUniversalPlayer({
+          url: candidateSource.url,
+          title: item.title,
+          subtitle: targetEpisode
+            ? `T${targetEpisode.seasonNumber} E${targetEpisode.episodeNumber} · ${targetEpisode.title}`
+            : `${candidateSource.serverName} · ${candidateSource.quality}`,
+          isLive: false,
+          startTimeSec: resumeSec,
+        });
+        if (launched) return;
+      }
+
+      setPlaybackSession({
+        mode: 'vod',
+        mediaItem: item,
+        episode: targetEpisode,
+        streamSource: candidateSource,
+      });
+    },
+    [getSmartOrderedSources, activeProfile.progress]
+  );
+
+  // 5-second automatic countdown after Native LibVLC finishes an episode (including across seasons)
+  useEffect(() => {
+    if (!nativeUpNext) return;
+    if (nativeUpNext.secondsLeft <= 0) {
+      const { item, nextEpisode } = nativeUpNext;
+      setNativeUpNext(null);
+      handlePlayMedia(item, nextEpisode.sources?.[0], nextEpisode);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setNativeUpNext((prev) => (prev ? { ...prev, secondsLeft: prev.secondsLeft - 1 } : null));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [nativeUpNext, handlePlayMedia]);
+
   // On web browsers, present the clean explanatory landing page + Android APK download first.
   // Inside the native Android APK (Capacitor.isNativePlatform() === true), launch straight into the app!
   if (!showAppShell && !Capacitor.isNativePlatform()) {
@@ -264,50 +381,6 @@ const OmniStreamShell: React.FC = () => {
   if (!user && !localPreviewActive) {
     return <AuthGateScreen />;
   }
-
-  const handlePlayMedia = (item: MediaItem, source?: StreamSource, episode?: Episode) => {
-    const targetEpisode = episode || (item.kind === 'series' ? item.episodes?.[0] : undefined);
-    const ranked = getSmartOrderedSources(targetEpisode?.sources?.length ? targetEpisode.sources : item.sources);
-    const candidateSource = source || ranked[0];
-    if (!candidateSource || candidateSource.url.startsWith('xtream-series://')) {
-      setDetailItem(item);
-      return;
-    }
-    setDetailItem(null);
-
-    if (isNativeUniversalPlayerAvailable()) {
-      const existingProg = activeProfile.progress[item.id];
-      const resumeSec =
-        existingProg &&
-        !existingProg.completed &&
-        (!targetEpisode || !existingProg.episodeId || existingProg.episodeId === targetEpisode.id) &&
-        existingProg.currentTimeSec > 10
-          ? Math.floor(existingProg.currentTimeSec)
-          : 0;
-      activeNativeVodRef.current = {
-        mediaId: item.id,
-        episodeId: targetEpisode?.id,
-        sourceId: candidateSource.sourceId,
-      };
-      const launched = launchNativeUniversalPlayer({
-        url: candidateSource.url,
-        title: item.title,
-        subtitle: targetEpisode
-          ? `T${targetEpisode.seasonNumber} E${targetEpisode.episodeNumber} · ${targetEpisode.title}`
-          : `${candidateSource.serverName} · ${candidateSource.quality}`,
-        isLive: false,
-        startTimeSec: resumeSec,
-      });
-      if (launched) return;
-    }
-
-    setPlaybackSession({
-      mode: 'vod',
-      mediaItem: item,
-      episode: targetEpisode,
-      streamSource: candidateSource,
-    });
-  };
 
   const handlePlayChannel = (channel: LiveChannel) => {
     recordChannelWatch(channel.id);
@@ -407,6 +480,7 @@ const OmniStreamShell: React.FC = () => {
               setActiveTab('upcoming');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
+            onSelectTab={handleSelectTab}
             onOpenTmdbSettings={() => openSourcesModal('settings', true)}
             onAmbientChange={setAmbientColor}
           />
@@ -550,6 +624,65 @@ const OmniStreamShell: React.FC = () => {
             }
           }}
         />
+      )}
+
+      {nativeUpNext && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Siguiente episodio"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-[#0D121D] border border-white/15 shadow-2xl overflow-hidden">
+            <div className="p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="px-2.5 py-0.5 rounded-md bg-white text-[#090B10] font-mono text-[11px] font-extrabold uppercase">
+                  {nativeUpNext.isNewSeason
+                    ? `Nueva Temporada · T${nativeUpNext.nextEpisode.seasonNumber} E${nativeUpNext.nextEpisode.episodeNumber}`
+                    : `Siguiente episodio · T${nativeUpNext.nextEpisode.seasonNumber} E${nativeUpNext.nextEpisode.episodeNumber}`}
+                </span>
+                <span className="font-mono text-xs text-sky-300 tabular-nums">
+                  {nativeUpNext.secondsLeft} s
+                </span>
+              </div>
+              <div>
+                <h3 className="font-display text-lg font-bold text-white">
+                  {nativeUpNext.item.title}
+                </h3>
+                <p className="text-sm text-slate-300 mt-0.5">
+                  {nativeUpNext.nextEpisode.title}
+                </p>
+              </div>
+              <div className="h-1.5 rounded-full bg-white/15 overflow-hidden">
+                <div
+                  className="h-full bg-sky-400 transition-all duration-1000 ease-linear"
+                  style={{ width: `${Math.max(0, Math.min(100, ((5 - nativeUpNext.secondsLeft) / 5) * 100))}%` }}
+                />
+              </div>
+              <div className="flex items-center gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const { item, nextEpisode } = nativeUpNext;
+                    setNativeUpNext(null);
+                    handlePlayMedia(item, nextEpisode.sources?.[0], nextEpisode);
+                  }}
+                  className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white hover:bg-slate-200 text-[#090B10] text-sm font-bold cursor-pointer"
+                >
+                  <Play className="w-4 h-4 fill-current" />
+                  <span>Reproducir ahora</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNativeUpNext(null)}
+                  className="min-h-[44px] px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 text-sm font-semibold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {pinGate && (

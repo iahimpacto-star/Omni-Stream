@@ -1,5 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import type { ArtworkPalette, SourceType } from '../types/media';
+import {
+  getChannelBrandFallback,
+  resolveChannelLogoCandidates,
+} from '../utils/channelLogoResolver';
 
 interface MediaArtworkProps {
   src?: string;
@@ -159,11 +163,23 @@ interface ChannelLogoProps {
 }
 
 export const ChannelLogo: React.FC<ChannelLogoProps> = ({ name, logo, color, size = 'md' }) => {
-  const [failed, setFailed] = useState(false);
+  const candidates = React.useMemo(
+    () => resolveChannelLogoCandidates(name, logo),
+    [name, logo]
+  );
+  const [candidateIdx, setCandidateIdx] = useState(0);
+
   useEffect(() => {
-    setFailed(false);
-  }, [logo]);
+    setCandidateIdx(0);
+  }, [name, logo]);
+
+  const activeUrl = candidates[candidateIdx];
+  const brand = React.useMemo(() => getChannelBrandFallback(name), [name]);
+
   const initials = name
+    .replace(/\[.*?\]|\(.*?\)/g, '')
+    .replace(/\b(FHD|UHD|4K|HD|SD|HEVC|ES)\b/gi, '')
+    .trim()
     .split(/\s+/)
     .filter(Boolean)
     .slice(0, 2)
@@ -171,32 +187,38 @@ export const ChannelLogo: React.FC<ChannelLogoProps> = ({ name, logo, color, siz
     .join('');
 
   const sizeClass =
-    size === 'sm' ? 'w-8 h-8 text-[11px]' : size === 'lg' ? 'w-12 h-12 text-sm' : 'w-10 h-10 text-xs';
+    size === 'sm' ? 'w-8 h-8 text-[10px]' : size === 'lg' ? 'w-12 h-12 text-xs' : 'w-10 h-10 text-[11px]';
 
-  if (logo && !failed) {
+  if (activeUrl) {
     return (
       <div className={`${sizeClass} rounded-lg bg-[#090B10] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center p-1`}>
         <img
-          src={logo}
+          src={activeUrl}
           alt={name}
+          loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
-          onError={() => setFailed(true)}
+          onError={() => setCandidateIdx((idx) => idx + 1)}
           className="w-full h-full object-contain"
         />
       </div>
     );
   }
 
+  const bgAccent = brand?.bg || color;
+  const ringAccent = brand?.accent || color;
+  const emblemText = brand?.label || initials || 'TV';
+
   return (
     <div
-      className={`${sizeClass} rounded-lg border border-white/10 shrink-0 flex items-center justify-center font-display font-bold text-white tracking-tight`}
+      className={`${sizeClass} rounded-lg border border-white/15 shrink-0 flex items-center justify-center font-display font-extrabold text-white tracking-tight px-1 text-center leading-none`}
       style={{
-        background: `linear-gradient(135deg, ${color}33 0%, #121620 100%)`,
-        boxShadow: `inset 0 0 0 1px ${color}40`,
+        background: `linear-gradient(135deg, ${bgAccent}CC 0%, #0E1525 100%)`,
+        boxShadow: `inset 0 0 0 1px ${ringAccent}55`,
       }}
       aria-hidden="true"
     >
-      {initials || 'TV'}
+      <span className="truncate">{emblemText}</span>
     </div>
   );
 };

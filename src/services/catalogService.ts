@@ -1,6 +1,7 @@
 import type { Episode, MediaItem, MediaKind } from '../types/media';
-import { pickPaletteForTitle } from '../utils/mediaParsers';
+import { normalizeIptvTitle, pickPaletteForTitle } from '../utils/mediaParsers';
 import { getReleaseState } from '../utils/qualityRanker';
+import { mergeEpisodesAcrossSources, normalizeTitleForMatch } from './availabilityMatcher';
 import { buildCatalogCacheKey, getDiscoverCache, setDiscoverCache } from './catalogDb';
 import {
   DEFAULT_IMAGE_LANGUAGES,
@@ -747,7 +748,7 @@ export async function fetchMediaDetail(
             if (seasonRes && seasonRes.episodes.length > 0) {
               enriched = {
                 ...enriched,
-                episodes: seasonRes.episodes,
+                episodes: mergeEpisodesAcrossSources(seasonRes.episodes, item.episodes),
                 loadedSeasonNumbers: [firstSeasonNum],
                 seasons: enriched.seasons?.map((s) =>
                   s.seasonNumber === firstSeasonNum ? { ...s, name: seasonRes.seasonName } : s
@@ -762,8 +763,54 @@ export async function fetchMediaDetail(
     }
   }
 
-  // 2) Cinemeta fallback ONLY when TMDB is keyless, failed, or a series had no TMDB episodes
-  const imdbForCinemeta = enriched.imdbId || (item.id.startsWith('tt') ? item.id : undefined);
+  // 2) Keyless Cinemeta IMDb discovery + enrichment:
+  // Even without a TMDB key, resolve the real IMDb ID for IPTV VOD / Plex titles so Stremio addons
+  // and cross-platform availability (Plex + Stremio + IPTV) always link up automatically.
+  let imdbForCinemeta =
+    enriched.imdbId || (/^tt\d{5,}$/i.test(item.id) ? item.id : undefined);
+
+  if (!imdbForCinemeta) {
+    try {
+      const cType = item.kind === 'series' ? 'series' : 'movie';
+      const cleanedQuery = normalizeIptvTitle(enriched.originalTitle || enriched.title).cleanTitle;
+      if (cleanedQuery && cleanedQuery.length >= 2) {
+        const searchRes = await fetchJson<{ metas?: CinemetaRawMeta[] }>(
+          `${CINEMETA_BASE}/catalog/${cType}/top/search=${encodeURIComponent(cleanedQuery)}.json`,
+          undefined,
+          6500
+        );
+        const candidates = Array.isArray(searchRes.metas) ? searchRes.metas : [];
+        if (candidates.length > 0) {
+          const targetKey = normalizeTitleForMatch(cleanedQuery);
+          const best =
+            candidates.find((c) => {
+              const candKey = normalizeTitleForMatch(c.name || '');
+              const yearMatch = String(c.releaseInfo || c.year || '').match(/\b(19|20)\d{2}\b/);
+              const candYear = yearMatch ? Number(yearMatch[0]) : 0;
+              const yearOk = !enriched.year || !candYear || Math.abs(enriched.year - candYear) <= 2;
+              return candKey === targetKey && yearOk;
+            }) ||
+            candidates.find((c) => normalizeTitleForMatch(c.name || '') === targetKey) ||
+            candidates[0];
+
+          const foundImdb = best?.imdb_id || (best?.id?.startsWith('tt') ? best.id : undefined);
+          if (foundImdb) {
+            imdbForCinemeta = foundImdb;
+            enriched = {
+              ...enriched,
+              imdbId: foundImdb,
+              originalTitle: enriched.originalTitle || best?.name || undefined,
+              poster: enriched.poster || best?.poster,
+              backdrop: enriched.backdrop || best?.background,
+            };
+          }
+        }
+      }
+    } catch {
+      // Ignore search failure and proceed with existing metadata
+    }
+  }
+
   if (
     imdbForCinemeta &&
     (!tmdbSucceeded || (item.kind === 'series' && (!enriched.episodes || enriched.episodes.length === 0)))
@@ -778,14 +825,21 @@ export async function fetchMediaDetail(
       if (metaRes.meta) {
         const mapped = mapCinemetaToMediaItem(metaRes.meta, item.kind, 0);
         if (mapped) {
+          const mergedEpisodes =
+            item.kind === 'series' && (enriched.episodes?.length || mapped.episodes?.length)
+              ? mergeEpisodesAcrossSources(mapped.episodes, enriched.episodes)
+              : enriched.episodes;
           enriched = {
             ...enriched,
             imdbId: enriched.imdbId || mapped.imdbId,
             tmdbId: enriched.tmdbId || mapped.tmdbId,
-            title: tmdbSucceeded && enriched.title ? enriched.title : mapped.title || enriched.title,
-            originalTitle: enriched.originalTitle || mapped.originalTitle,
+            title: tmdbSucceeded && enriched.title ? enriched.title : enriched.title || mapped.title,
+            originalTitle: enriched.originalTitle || mapped.originalTitle || mapped.title,
             releaseDate: enriched.releaseDate || mapped.releaseDate,
-            synopsis: enriched.synopsis || mapped.synopsis,
+            synopsis:
+              enriched.synopsis && !/^disponible en /i.test(enriched.synopsis)
+                ? enriched.synopsis
+                : mapped.synopsis || enriched.synopsis,
             cast: enriched.cast.length ? enriched.cast : mapped.cast,
             director: enriched.director || mapped.director,
             durationMinutes: enriched.durationMinutes || mapped.durationMinutes,
@@ -793,7 +847,7 @@ export async function fetchMediaDetail(
             poster: enriched.poster || mapped.poster,
             backdrop: enriched.backdrop || mapped.backdrop,
             trailerUrl: enriched.trailerUrl || mapped.trailerUrl,
-            episodes: enriched.episodes?.length ? enriched.episodes : mapped.episodes,
+            episodes: mergedEpisodes,
             detailLoaded: true,
           };
         }

@@ -41,10 +41,12 @@ import {
   isNativeUniversalPlayerAvailable,
   launchNativeUniversalPlayer,
 } from '../services/nativePlayerBridge';
+import { getNextEpisodeAcrossSeasons } from '../services/availabilityMatcher';
+import { fetchSeriesSeasonEpisodes } from '../services/catalogService';
 import { sanitizeExternalUrl } from '../utils/sanitizer';
 import { isUnencryptedHttpUrl } from '../utils/urlPolicy';
 import { HlsVideo, type MediaTrackOption, type StreamStats } from './HlsVideo';
-import { ChannelLogo, SOURCE_TYPE_META } from './MediaArtwork';
+import { ChannelLogo, MediaArtwork, SOURCE_TYPE_META } from './MediaArtwork';
 
 interface VideoPlayerModalProps {
   session: PlaybackSession;
@@ -69,6 +71,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     previousChannel,
     getSmartOrderedSources,
     saveProgress,
+    markItemWatched,
+    registerCatalogItem,
     toggleFavoriteChannel,
     recordChannelWatch,
   } = useMediaStore();
@@ -101,6 +105,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const [showTechInfo, setShowTechInfo] = useState(false);
   const [failedSourceIds, setFailedSourceIds] = useState<string[]>([]);
   const [failoverNotice, setFailoverNotice] = useState<string | null>(null);
+  const [upNextCountdown, setUpNextCountdown] = useState<number | null>(null);
+  const [upNextCancelled, setUpNextCancelled] = useState(false);
+  const [nextSeasonEpisodeFallback, setNextSeasonEpisodeFallback] = useState<Episode | null>(null);
+  const autoSkippedIntroForRef = useRef<string | null>(null);
   const [stats, setStats] = useState<StreamStats>({
     width: 1920,
     height: 1080,
@@ -119,10 +127,14 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     return getSmartOrderedSources(raw);
   }, [isLive, session.episode, session.mediaItem, getSmartOrderedSources]);
 
-  // Reset Smart Play failover tracking whenever title/episode changes
+  // Reset Smart Play failover & Up Next state whenever title/episode changes
   useEffect(() => {
     setFailedSourceIds([]);
     setFailoverNotice(null);
+    setUpNextCountdown(null);
+    setUpNextCancelled(false);
+    setNextSeasonEpisodeFallback(null);
+    autoSkippedIntroForRef.current = null;
   }, [session.mediaItem?.id, session.episode?.id]);
 
   const activeSource = session.streamSource || availableSources[0];
@@ -290,14 +302,63 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     return prog.currentTimeSec > 10 ? prog.currentTimeSec : 0;
   }, [isLive, session.mediaItem, session.episode, activeProfile.progress]);
 
-  // Next episode if playing series
-  const nextEpisode: Episode | undefined = useMemo(() => {
+  const allSeriesEpisodeIds = useMemo(
+    () => (session.mediaItem?.episodes || []).map((e) => e.id),
+    [session.mediaItem?.episodes]
+  );
+
+  // Next episode in strict (seasonNumber, episodeNumber) order — seamlessly crosses seasons (T1 E10 -> T2 E1)
+  const loadedNextEpisode: Episode | undefined = useMemo(() => {
     if (isLive || !session.mediaItem?.episodes?.length || !session.episode) return undefined;
-    const idx = session.mediaItem.episodes.findIndex((e) => e.id === session.episode!.id);
-    return idx >= 0 && idx < session.mediaItem.episodes.length - 1
-      ? session.mediaItem.episodes[idx + 1]
-      : undefined;
-  }, [isLive, session.mediaItem, session.episode]);
+    return getNextEpisodeAcrossSeasons(session.mediaItem.episodes, session.episode);
+  }, [isLive, session.mediaItem?.episodes, session.episode]);
+
+  const nextEpisode: Episode | undefined = loadedNextEpisode || nextSeasonEpisodeFallback || undefined;
+
+  // If playing the finale of a loaded season and the series has a higher TMDB season, preload next season E1
+  useEffect(() => {
+    if (isLive || loadedNextEpisode || !session.mediaItem || !session.episode) return;
+    if (session.mediaItem.kind !== 'series' || !session.mediaItem.tmdbId) return;
+    const higherSeason = (session.mediaItem.seasons || [])
+      .map((s) => s.seasonNumber)
+      .filter((n) => n > session.episode!.seasonNumber)
+      .sort((a, b) => a - b)[0];
+    if (!higherSeason) return;
+
+    let active = true;
+    void fetchSeriesSeasonEpisodes(
+      session.mediaItem.tmdbId,
+      higherSeason,
+      session.mediaItem.id,
+      {
+        tmdbApiKey: state.settings.tmdbApiKey,
+        region: state.settings.region,
+        language: state.settings.language,
+      },
+      session.mediaItem.backdrop,
+      session.mediaItem.durationMinutes || 45
+    ).then((res) => {
+      if (!active || !res || res.episodes.length === 0) return;
+      const firstNext = [...res.episodes].sort((a, b) => a.episodeNumber - b.episodeNumber)[0];
+      if (firstNext) {
+        setNextSeasonEpisodeFallback(firstNext);
+        const combined = [...(session.mediaItem!.episodes || []), ...res.episodes];
+        registerCatalogItem({ ...session.mediaItem!, episodes: combined });
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [
+    isLive,
+    loadedNextEpisode,
+    session.mediaItem,
+    session.episode,
+    state.settings.tmdbApiKey,
+    state.settings.region,
+    state.settings.language,
+    registerCatalogItem,
+  ]);
 
   // Current EPG for live channel via O(1) map
   const currentEpg = useMemo(() => {
@@ -353,25 +414,44 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     };
   }, [revealOsd]);
 
-  const persistCurrentVodProgress = useCallback(() => {
-    if (isLive || !session.mediaItem) return;
-    const v = videoRef.current;
-    const cur = v ? v.currentTime : currentTime;
-    const dur =
-      v && Number.isFinite(v.duration) && v.duration > 0
-        ? v.duration
-        : (session.episode?.durationMinutes || session.mediaItem.durationMinutes) * 60;
-    if (cur > 3) {
-      saveProgress({
-        mediaId: session.mediaItem.id,
-        episodeId: session.episode?.id,
-        sourceId: activeSource?.id || '',
-        currentTimeSec: Math.floor(cur),
-        durationSec: Math.floor(dur),
-        updatedAt: Date.now(),
-      });
-    }
-  }, [isLive, session.mediaItem, session.episode, activeSource, currentTime, saveProgress]);
+  const persistCurrentVodProgress = useCallback(
+    (forceCompleted = false) => {
+      if (isLive || !session.mediaItem) return;
+      const v = videoRef.current;
+      const cur = v ? v.currentTime : currentTime;
+      const dur =
+        v && Number.isFinite(v.duration) && v.duration > 0
+          ? v.duration
+          : (session.episode?.durationMinutes || session.mediaItem.durationMinutes) * 60;
+      if (forceCompleted) {
+        markItemWatched(session.mediaItem.id, session.episode?.id, allSeriesEpisodeIds);
+      }
+      if (cur > 3 || forceCompleted) {
+        saveProgress(
+          {
+            mediaId: session.mediaItem.id,
+            episodeId: session.episode?.id,
+            sourceId: activeSource?.id || '',
+            currentTimeSec: forceCompleted && dur > 0 ? Math.floor(dur) : Math.floor(cur),
+            durationSec: Math.floor(dur),
+            updatedAt: Date.now(),
+            completed: forceCompleted || undefined,
+          },
+          allSeriesEpisodeIds
+        );
+      }
+    },
+    [
+      isLive,
+      session.mediaItem,
+      session.episode,
+      activeSource,
+      currentTime,
+      saveProgress,
+      markItemWatched,
+      allSeriesEpisodeIds,
+    ]
+  );
 
   const handleClose = useCallback(() => {
     persistCurrentVodProgress();
@@ -536,16 +616,38 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const handleTimeUpdate = (cur: number, dur: number) => {
     setCurrentTime(cur);
     if (dur > 0) setDuration(dur);
+
+    // Optional Netflix/Disney+ auto-skip intro
+    if (
+      !isLive &&
+      state.settings.autoSkipIntro &&
+      session.episode?.introEndSec &&
+      cur >= (session.episode.introStartSec || 5) &&
+      cur < session.episode.introEndSec - 2 &&
+      autoSkippedIntroForRef.current !== session.episode.id
+    ) {
+      autoSkippedIntroForRef.current = session.episode.id;
+      const v = videoRef.current;
+      if (v) {
+        v.currentTime = session.episode.introEndSec;
+        setCurrentTime(session.episode.introEndSec);
+        setExternalNotice('Intro saltada automáticamente');
+      }
+    }
+
     if (!isLive && session.mediaItem && Math.abs(cur - lastSavedSecRef.current) >= 8) {
       lastSavedSecRef.current = cur;
-      saveProgress({
-        mediaId: session.mediaItem.id,
-        episodeId: session.episode?.id,
-        sourceId: activeSource?.id || '',
-        currentTimeSec: Math.floor(cur),
-        durationSec: Math.floor(dur || (session.episode?.durationMinutes || session.mediaItem.durationMinutes) * 60),
-        updatedAt: Date.now(),
-      });
+      saveProgress(
+        {
+          mediaId: session.mediaItem.id,
+          episodeId: session.episode?.id,
+          sourceId: activeSource?.id || '',
+          currentTimeSec: Math.floor(cur),
+          durationSec: Math.floor(dur || (session.episode?.durationMinutes || session.mediaItem.durationMinutes) * 60),
+          updatedAt: Date.now(),
+        },
+        allSeriesEpisodeIds
+      );
     }
   };
 
@@ -557,15 +659,41 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     setCurrentTime(target);
   };
 
-  const handlePlayNextEpisode = () => {
+  const handlePlayNextEpisode = useCallback(() => {
     if (!nextEpisode || !session.mediaItem) return;
+    setUpNextCountdown(null);
+    setUpNextCancelled(false);
+    const mergedEpisodes = session.mediaItem.episodes?.some((e) => e.id === nextEpisode.id)
+      ? session.mediaItem.episodes
+      : [...(session.mediaItem.episodes || []), nextEpisode];
+    const nextMediaItem = { ...session.mediaItem, episodes: mergedEpisodes };
+    const rankedNext = getSmartOrderedSources(
+      nextEpisode.sources?.length ? nextEpisode.sources : nextMediaItem.sources
+    );
     onUpdateSession({
       mode: 'vod',
-      mediaItem: session.mediaItem,
+      mediaItem: nextMediaItem,
       episode: nextEpisode,
-      streamSource: nextEpisode.sources[0] || session.mediaItem.sources[0],
+      streamSource: rankedNext[0] || nextEpisode.sources[0] || session.streamSource,
     });
-  };
+  }, [nextEpisode, session.mediaItem, session.streamSource, getSmartOrderedSources, onUpdateSession]);
+
+  // 5-second automatic countdown when an episode finishes (even across seasons!)
+  useEffect(() => {
+    if (upNextCountdown === null) return;
+    if (upNextCountdown <= 0) {
+      handlePlayNextEpisode();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setUpNextCountdown((c) => (c !== null ? c - 1 : null));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [upNextCountdown, handlePlayNextEpisode]);
+
+  const isCrossSeasonNext = Boolean(
+    nextEpisode && session.episode && nextEpisode.seasonNumber > session.episode.seasonNumber
+  );
 
   const cycleAspectRatio = () => {
     setAspectMode((prev) => (prev === 'contain' ? 'cover' : prev === 'cover' ? '16:9' : 'contain'));
@@ -634,8 +762,17 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           onOpenExternalPlayer={handleOpenExternalPlayer}
           onLaunchNativePlayer={nativeUniversalAvailable ? handleLaunchNativeUniversal : undefined}
           onEnded={() => {
-            persistCurrentVodProgress();
-            if (nextEpisode) handlePlayNextEpisode();
+            persistCurrentVodProgress(true);
+            setIsPlaying(false);
+            if (
+              !isLive &&
+              nextEpisode &&
+              !upNextCancelled &&
+              state.settings.autoPlayNextEpisode !== false
+            ) {
+              setOsdVisible(true);
+              setUpNextCountdown(5);
+            }
           }}
         />
       </div>
@@ -705,8 +842,72 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         </div>
       )}
 
-      {/* Floating Skip Intro / Next Episode Buttons */}
-      {!isLive && (showSkipIntro || nextEpisode) && (
+      {/* Netflix / Disney+ 5-Second Autoplay Up Next Overlay Card (supports cross-season transitions) */}
+      {!isLive && nextEpisode && upNextCountdown !== null && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          data-testid="up-next-countdown-card"
+          className="absolute bottom-28 right-6 z-40 w-[320px] sm:w-[370px] rounded-2xl bg-[#0D121D]/95 backdrop-blur-xl border border-white/20 shadow-2xl overflow-hidden"
+        >
+          <div className="relative h-28 bg-[#070A12]">
+            <MediaArtwork
+              src={nextEpisode.thumbnail || session.mediaItem?.backdrop || session.mediaItem?.poster}
+              alt={nextEpisode.title}
+              title={`T${nextEpisode.seasonNumber} E${nextEpisode.episodeNumber}`}
+              palette={nextEpisode.artworkPalette || session.mediaItem!.artworkPalette}
+              variant="backdrop"
+              showTitleOnFallback={false}
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#0D121D] via-[#0D121D]/45 to-transparent" />
+            <div className="absolute top-3 left-3 flex items-center gap-1.5">
+              <span className="px-2 py-0.5 rounded-md bg-white text-[#090B10] font-mono text-[10px] font-extrabold uppercase tracking-wider">
+                {isCrossSeasonNext
+                  ? `Nueva Temporada · T${nextEpisode.seasonNumber} E${nextEpisode.episodeNumber}`
+                  : `Siguiente · T${nextEpisode.seasonNumber} E${nextEpisode.episodeNumber}`}
+              </span>
+            </div>
+            <div className="absolute bottom-2.5 left-3 right-3">
+              <div className="font-display text-sm font-bold text-white truncate">
+                {nextEpisode.title}
+              </div>
+              <div className="text-[11px] text-sky-300 font-mono tabular-nums mt-0.5">
+                Empezando automáticamente en {upNextCountdown} s...
+              </div>
+            </div>
+          </div>
+
+          <div className="h-1 bg-white/15">
+            <div
+              className="h-full bg-sky-400 transition-all duration-1000 ease-linear"
+              style={{ width: `${Math.max(0, Math.min(100, ((5 - upNextCountdown) / 5) * 100))}%` }}
+            />
+          </div>
+
+          <div className="p-3 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handlePlayNextEpisode}
+              className="flex-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-slate-200 text-[#090B10] text-xs font-bold transition-colors cursor-pointer"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>Reproducir ahora</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setUpNextCountdown(null);
+                setUpNextCancelled(true);
+              }}
+              className="min-h-[40px] px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 text-xs font-semibold transition-colors cursor-pointer"
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Floating Skip Intro / Next Episode Buttons (when countdown card is not visible) */}
+      {!isLive && upNextCountdown === null && (showSkipIntro || nextEpisode) && (
         <div className="absolute bottom-28 right-6 z-30 flex items-center gap-2.5">
           {showSkipIntro && (
             <button
@@ -731,7 +932,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white text-[#090B10] hover:bg-slate-200 text-xs font-semibold transition-colors cursor-pointer"
             >
               <SkipForward className="w-3.5 h-3.5" />
-              <span>Siguiente: E{nextEpisode.episodeNumber}</span>
+              <span>
+                {isCrossSeasonNext
+                  ? `Temporada ${nextEpisode.seasonNumber} · E${nextEpisode.episodeNumber}`
+                  : `Siguiente: T${nextEpisode.seasonNumber} E${nextEpisode.episodeNumber}`}
+              </span>
             </button>
           )}
         </div>

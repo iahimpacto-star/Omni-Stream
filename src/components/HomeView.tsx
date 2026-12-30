@@ -1,7 +1,17 @@
 import React, { useMemo } from 'react';
-import { ArrowRight, Play, Radio, RefreshCw } from 'lucide-react';
+import {
+  ArrowRight,
+  Bookmark,
+  CalendarClock,
+  Clapperboard,
+  Film,
+  Play,
+  Radio,
+  RefreshCw,
+  Tv,
+} from 'lucide-react';
 import { useMediaStore } from '../context/MediaStore';
-import type { Episode, LiveChannel, MediaItem, StreamSource } from '../types/media';
+import type { Episode, LiveChannel, MediaItem, NavTab, StreamSource } from '../types/media';
 import { formatClockTime } from '../utils/mediaParsers';
 import { HeroSkeleton, RowSkeleton } from './CatalogSkeletons';
 import { HeroBanner } from './HeroBanner';
@@ -15,6 +25,7 @@ interface HomeViewProps {
   onPlayChannel: (channel: LiveChannel) => void;
   onOpenLiveTv: () => void;
   onOpenUpcoming: () => void;
+  onSelectTab?: (tab: NavTab) => void;
   onOpenTmdbSettings: () => void;
   onAmbientChange: (color: string) => void;
 }
@@ -25,12 +36,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onPlayChannel,
   onOpenLiveTv,
   onOpenUpcoming,
+  onSelectTab,
   onOpenTmdbSettings,
   onAmbientChange,
 }) => {
   const {
+    state,
     activeProfile,
     allMedia,
+    movies,
+    series,
     trendingMovies,
     trendingSeries,
     nowPlayingMovies,
@@ -44,6 +59,18 @@ export const HomeView: React.FC<HomeViewProps> = ({
     liveChannels,
     epgPrograms,
   } = useMediaStore();
+
+  const watchedSet = useMemo(
+    () => new Set(activeProfile.watchedMediaIds),
+    [activeProfile.watchedMediaIds]
+  );
+
+  const hideWatched = Boolean(state.settings.hideWatchedInHome);
+
+  const filterWatched = useMemo(
+    () => (list: MediaItem[]) => (hideWatched ? list.filter((m) => !watchedSet.has(m.id)) : list),
+    [hideWatched, watchedSet]
+  );
 
   const heroItems = useMemo(() => {
     const pool = [...trendingMovies.slice(0, 4), ...trendingSeries.slice(0, 3)];
@@ -60,8 +87,39 @@ export const HomeView: React.FC<HomeViewProps> = ({
   }, [activeProfile.progress, allMedia]);
 
   const availableInMySources = useMemo(
-    () => allMedia.filter((m) => m.sources.length > 0).slice(0, 20),
-    [allMedia]
+    () => filterWatched(allMedia.filter((m) => m.sources.length > 0)).slice(0, 20),
+    [allMedia, filterWatched]
+  );
+
+  // Netflix-style Top 10 ranking combining trending movies & series
+  const top10Today = useMemo(() => {
+    const seen = new Set<string>();
+    const combined: MediaItem[] = [];
+    for (const item of [...trendingMovies, ...trendingSeries, ...topRatedMedia]) {
+      if (seen.has(item.id)) continue;
+      if (hideWatched && watchedSet.has(item.id)) continue;
+      seen.add(item.id);
+      combined.push(item);
+      if (combined.length >= 10) break;
+    }
+    return combined;
+  }, [trendingMovies, trendingSeries, topRatedMedia, hideWatched, watchedSet]);
+
+  const visibleTrendingMovies = useMemo(
+    () => filterWatched(trendingMovies),
+    [trendingMovies, filterWatched]
+  );
+  const visibleNowPlaying = useMemo(
+    () => filterWatched(nowPlayingMovies),
+    [nowPlayingMovies, filterWatched]
+  );
+  const visibleTrendingSeries = useMemo(
+    () => filterWatched(trendingSeries),
+    [trendingSeries, filterWatched]
+  );
+  const visibleTopRated = useMemo(
+    () => filterWatched(topRatedMedia),
+    [topRatedMedia, filterWatched]
   );
 
   const liveNowPreview = useMemo(() => {
@@ -102,6 +160,62 @@ export const HomeView: React.FC<HomeViewProps> = ({
     );
   }
 
+  const hubTiles: Array<{
+    id: NavTab;
+    label: string;
+    countLabel: string;
+    icon: React.ComponentType<{ className?: string }>;
+    accentFrom: string;
+    accentText: string;
+    onClick: () => void;
+  }> = [
+    {
+      id: 'movies',
+      label: 'Películas',
+      countLabel: `${movies.length.toLocaleString('es-ES')} títulos`,
+      icon: Film,
+      accentFrom: 'from-amber-500/20 to-[#111726]',
+      accentText: 'text-amber-300',
+      onClick: () => onSelectTab?.('movies'),
+    },
+    {
+      id: 'series',
+      label: 'Series',
+      countLabel: `${series.length.toLocaleString('es-ES')} series`,
+      icon: Clapperboard,
+      accentFrom: 'from-violet-500/20 to-[#111726]',
+      accentText: 'text-violet-300',
+      onClick: () => onSelectTab?.('series'),
+    },
+    {
+      id: 'live',
+      label: 'TV en Directo',
+      countLabel: `${liveChannels.length.toLocaleString('es-ES')} canales`,
+      icon: Tv,
+      accentFrom: 'from-sky-500/20 to-[#111726]',
+      accentText: 'text-sky-300',
+      onClick: onOpenLiveTv,
+    },
+    {
+      id: 'mylist',
+      label: 'Mi Lista',
+      countLabel: `${activeProfile.watchlistIds.length} guardados`,
+      icon: Bookmark,
+      accentFrom: 'from-emerald-500/20 to-[#111726]',
+      accentText: 'text-emerald-300',
+      onClick: () => onSelectTab?.('mylist'),
+    },
+    {
+      id: 'upcoming',
+      label: 'Próximos',
+      countLabel: `${upcomingMedia.length} estrenos`,
+      icon: CalendarClock,
+      accentFrom: 'from-rose-500/20 to-[#111726]',
+      accentText: 'text-rose-300',
+      onClick: onOpenUpcoming,
+    },
+  ];
+
   return (
     <div className="pb-20">
       <HeroBanner
@@ -112,7 +226,37 @@ export const HomeView: React.FC<HomeViewProps> = ({
       />
 
       <div className="-mt-4 relative z-20 space-y-2">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-8 pt-2 space-y-2">
+        {/* Disney+ Style Quick Hubs Row */}
+        <section aria-label="Accesos rápidos" className="max-w-[1440px] mx-auto px-4 sm:px-8 pt-2 pb-1">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+            {hubTiles.map((tile) => {
+              const Icon = tile.icon;
+              return (
+                <button
+                  key={tile.id}
+                  type="button"
+                  data-focusable="true"
+                  onClick={tile.onClick}
+                  className={`group relative overflow-hidden rounded-2xl bg-gradient-to-br ${tile.accentFrom} border border-white/[0.1] hover:border-white/30 px-4 py-3.5 text-left transition-all duration-200 hover:scale-[1.02] hover:shadow-xl cursor-pointer flex items-center gap-3.5`}
+                >
+                  <div className="w-10 h-10 rounded-xl bg-black/35 border border-white/10 flex items-center justify-center shrink-0">
+                    <Icon className={`w-5 h-5 ${tile.accentText}`} />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="font-display text-sm font-extrabold text-white tracking-tight truncate">
+                      {tile.label}
+                    </div>
+                    <div className="font-mono text-[11px] text-slate-300/80 tabular-nums truncate">
+                      {tile.countLabel}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-8 pt-1 space-y-2">
           <KeylessSpanishBanner onOpenTmdbSettings={onOpenTmdbSettings} />
 
           {(discoverError || discoverNotice) && (
@@ -145,8 +289,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
         {availableInMySources.length > 0 && (
           <MediaRow
             title="Disponibles en tus fuentes"
-            subtitle="Listas para reproducir al instante en tu Plex, IPTV o biblioteca"
+            subtitle="Plex, Stremio e IPTV unificados por mayor calidad disponible"
             items={availableInMySources}
+            onSelect={onSelectMedia}
+            onHoverAmbient={onAmbientChange}
+          />
+        )}
+
+        {top10Today.length >= 3 && (
+          <MediaRow
+            title="Top 10 hoy"
+            subtitle="Lo más popular ahora mismo en películas y series"
+            items={top10Today}
+            variant="top10"
             onSelect={onSelectMedia}
             onHoverAmbient={onAmbientChange}
           />
@@ -168,16 +323,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <MediaRow
           title={discoverEngine === 'tmdb' ? 'Tendencias en Películas' : 'Películas populares'}
           subtitle="Catálogo real actualizado automáticamente"
-          items={trendingMovies}
+          items={visibleTrendingMovies}
           onSelect={onSelectMedia}
           onHoverAmbient={onAmbientChange}
         />
 
-        {discoverEngine === 'tmdb' && nowPlayingMovies.length > 0 && (
+        {discoverEngine === 'tmdb' && visibleNowPlaying.length > 0 && (
           <MediaRow
             title="En cartelera"
             subtitle="Estrenos actuales en salas"
-            items={nowPlayingMovies}
+            items={visibleNowPlaying}
             onSelect={onSelectMedia}
             onHoverAmbient={onAmbientChange}
           />
@@ -185,8 +340,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
         <MediaRow
           title={discoverEngine === 'tmdb' ? 'Tendencias en Series' : 'Series populares'}
-          subtitle="Fichas completas, temporadas y comprobación de fuentes"
-          items={trendingSeries}
+          subtitle="Fichas completas, temporadas y comprobación unificada de fuentes"
+          items={visibleTrendingSeries}
           onSelect={onSelectMedia}
           onHoverAmbient={onAmbientChange}
         />
@@ -202,7 +357,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     <span>TV en Directo ahora</span>
                   </h2>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Emisión en vivo con guía EPG actualizada
+                    Emisión en vivo con logos oficiales y guía EPG actualizada
                   </p>
                 </div>
                 <button
@@ -275,7 +430,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <MediaRow
           title="Mejor valoradas"
           subtitle="Selección de cine y series con mayor puntuación"
-          items={topRatedMedia}
+          items={visibleTopRated}
           onSelect={onSelectMedia}
           onHoverAmbient={onAmbientChange}
         />

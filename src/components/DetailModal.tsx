@@ -16,7 +16,10 @@ import {
   X,
 } from 'lucide-react';
 import { useMediaStore } from '../context/MediaStore';
-import { fetchStremioAddonStreams } from '../services/availabilityMatcher';
+import {
+  fetchStremioAddonStreams,
+  mergeEpisodesAcrossSources,
+} from '../services/availabilityMatcher';
 import { fetchMediaDetail, fetchSeriesSeasonEpisodes } from '../services/catalogService';
 import { fetchXtreamSeriesEpisodes } from '../services/sourceConnectors';
 import { formatDateEs } from '../services/tmdbService';
@@ -57,6 +60,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     toggleWatchlist,
     toggleWatchedMedia,
     toggleWatchedEpisode,
+    markSeasonWatched,
     createCollection,
     toggleMediaInCollection,
   } = useMediaStore();
@@ -131,9 +135,10 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       setSeasonLoading(false);
       if (!res) return;
       setDetailItem((prev) => {
-        const existingOther = (prev.episodes || []).filter((e) => e.seasonNumber !== selectedSeason);
-        const mergedEpisodes = [...existingOther, ...res.episodes].sort(
-          (a, b) => a.seasonNumber - b.seasonNumber || a.episodeNumber - b.episodeNumber
+        const mergedEpisodes = mergeEpisodesAcrossSources(
+          prev.episodes,
+          res.episodes,
+          state.settings.sourcePriority
         );
         const updated: MediaItem = {
           ...prev,
@@ -186,10 +191,15 @@ export const DetailModal: React.FC<DetailModalProps> = ({
           return;
         }
         setDetailItem((prev) => {
+          const mergedEpisodes = mergeEpisodesAcrossSources(
+            prev.episodes,
+            res.episodes,
+            state.settings.sourcePriority
+          );
           const updated: MediaItem = {
             ...prev,
             seasons: res.seasons.length > 0 ? res.seasons : prev.seasons,
-            episodes: res.episodes,
+            episodes: mergedEpisodes,
             synopsis: res.synopsis || prev.synopsis,
             backdrop: res.backdrop || prev.backdrop,
             cast: res.cast && res.cast.length > 0 ? res.cast : prev.cast,
@@ -226,11 +236,23 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
+  const sortedEpisodes = useMemo(() => {
+    if (!detailItem.episodes?.length) return [];
+    return [...detailItem.episodes].sort(
+      (a, b) => a.seasonNumber - b.seasonNumber || a.episodeNumber - b.episodeNumber
+    );
+  }, [detailItem.episodes]);
+
+  const allSeriesEpisodeIds = useMemo(
+    () => sortedEpisodes.map((e) => e.id),
+    [sortedEpisodes]
+  );
+
   const nextEpisode = useMemo(() => {
-    if (!detailItem.episodes?.length) return undefined;
-    const unwatched = detailItem.episodes.find((ep) => !activeProfile.watchedEpisodeIds.includes(ep.id));
-    return unwatched || detailItem.episodes[0];
-  }, [detailItem.episodes, activeProfile.watchedEpisodeIds]);
+    if (!sortedEpisodes.length) return undefined;
+    const unwatched = sortedEpisodes.find((ep) => !activeProfile.watchedEpisodeIds.includes(ep.id));
+    return unwatched || sortedEpisodes[0];
+  }, [sortedEpisodes, activeProfile.watchedEpisodeIds]);
 
   const scanAllSources = useCallback(
     async (target: MediaItem, forceRefresh = false) => {
@@ -353,9 +375,70 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const isWatched = activeProfile.watchedMediaIds.includes(detailItem.id);
   const progress = activeProfile.progress[detailItem.id];
 
+  const watchedEpisodesCount = useMemo(
+    () =>
+      sortedEpisodes.filter((ep) => activeProfile.watchedEpisodeIds.includes(ep.id)).length,
+    [sortedEpisodes, activeProfile.watchedEpisodeIds]
+  );
+
+  // Unified platform summary across Plex, Stremio, and IPTV (with highest quality per platform)
+  const ecosystemAvailability = useMemo(() => {
+    const platforms: Array<{
+      type: 'plex' | 'stremio' | 'iptv';
+      label: string;
+      color: string;
+      configured: boolean;
+      bestPlayable?: StreamSource;
+      totalCount: number;
+      p2pCount: number;
+    }> = [
+      {
+        type: 'plex',
+        label: 'Plex',
+        color: SOURCE_TYPE_META.plex.color,
+        configured: state.sources.some((s) => s.type === 'plex' && s.enabled),
+        totalCount: 0,
+        p2pCount: 0,
+      },
+      {
+        type: 'stremio',
+        label: 'Stremio',
+        color: SOURCE_TYPE_META.stremio.color,
+        configured: state.sources.some((s) => s.type === 'stremio' && s.enabled),
+        totalCount: 0,
+        p2pCount: 0,
+      },
+      {
+        type: 'iptv',
+        label: 'IPTV',
+        color: SOURCE_TYPE_META.iptv.color,
+        configured: state.sources.some((s) => s.type === 'iptv' && s.enabled),
+        totalCount: 0,
+        p2pCount: 0,
+      },
+    ];
+
+    for (const p of platforms) {
+      const matchingPlayable = playableSources.filter((s) => s.sourceType === p.type);
+      const matchingP2p = p2pSources.filter((s) => s.sourceType === p.type);
+      p.bestPlayable = matchingPlayable[0];
+      p.totalCount = matchingPlayable.length + matchingP2p.length;
+      p.p2pCount = matchingP2p.length;
+    }
+
+    return platforms;
+  }, [state.sources, playableSources, p2pSources]);
+
   const seasonEpisodes = useMemo(
-    () => (detailItem.episodes || []).filter((e) => e.seasonNumber === selectedSeason),
-    [detailItem.episodes, selectedSeason]
+    () => sortedEpisodes.filter((e) => e.seasonNumber === selectedSeason),
+    [sortedEpisodes, selectedSeason]
+  );
+
+  const allSeasonWatched = useMemo(
+    () =>
+      seasonEpisodes.length > 0 &&
+      seasonEpisodes.every((ep) => activeProfile.watchedEpisodeIds.includes(ep.id)),
+    [seasonEpisodes, activeProfile.watchedEpisodeIds]
   );
 
   const providers = detailItem.watchProviders;
@@ -494,11 +577,91 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 )}
                 <span aria-hidden="true">·</span>
                 <span>{detailItem.ageRating}</span>
+                {isWatched && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1 text-emerald-300 font-semibold">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Visto</span>
+                    </span>
+                  </>
+                )}
+                {!isWatched && detailItem.kind === 'series' && watchedEpisodesCount > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-emerald-300 font-mono tabular-nums">
+                      {watchedEpisodesCount}/{sortedEpisodes.length} vistos
+                    </span>
+                  </>
+                )}
               </div>
 
-              <h2 className="font-display text-2xl sm:text-4xl font-extrabold text-white tracking-tight mb-4">
+              <h2 className="font-display text-2xl sm:text-4xl font-extrabold text-white tracking-tight mb-3">
                 {detailItem.title}
               </h2>
+
+              {/* Unified Plex · Stremio · IPTV Availability Matrix */}
+              {visualState !== 'upcoming' && (
+                <div
+                  data-testid="unified-ecosystem-bar"
+                  className="flex flex-wrap items-center gap-2 mb-4"
+                >
+                  {ecosystemAvailability.map((eco) => {
+                    const isRecommended =
+                      Boolean(winningSource) && eco.bestPlayable?.id === winningSource?.id;
+                    const available = eco.totalCount > 0;
+                    const bestQuality = eco.bestPlayable
+                      ? getCompactQualityBadge(eco.bestPlayable.quality)
+                      : eco.p2pCount > 0
+                        ? 'P2P'
+                        : null;
+
+                    return (
+                      <button
+                        key={eco.type}
+                        type="button"
+                        disabled={!eco.bestPlayable}
+                        onClick={() => {
+                          if (eco.bestPlayable) {
+                            onPlay(
+                              detailItem,
+                              eco.bestPlayable,
+                              detailItem.kind === 'series' ? nextEpisode : undefined
+                            );
+                          }
+                        }}
+                        className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs transition-colors ${
+                          isRecommended
+                            ? 'bg-emerald-500/15 border-emerald-400/45 text-white cursor-pointer hover:bg-emerald-500/25'
+                            : available
+                              ? 'bg-white/[0.07] border-white/15 text-slate-100 cursor-pointer hover:bg-white/[0.14]'
+                              : 'bg-black/35 border-white/[0.07] text-slate-500 cursor-default'
+                        }`}
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: available ? eco.color : '#475569' }}
+                        />
+                        <span className="font-semibold">{eco.label}</span>
+                        <span className="font-mono text-[11px] tabular-nums">
+                          {scanningSources && eco.type === 'stremio' && !available
+                            ? 'Buscando...'
+                            : bestQuality
+                              ? `${bestQuality}${eco.totalCount > 1 ? ` (${eco.totalCount})` : ''}`
+                              : eco.configured
+                                ? 'No disp.'
+                                : 'Sin conectar'}
+                        </span>
+                        {isRecommended && (
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                            ★ Mejor
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               {/* Primary CTA Row tailored per visual state */}
               <div className="flex flex-wrap items-center gap-2.5">
@@ -508,9 +671,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                     onClick={() =>
                       onPlay(
                         detailItem,
-                        detailItem.kind === 'series' && nextEpisode?.sources?.[0]
-                          ? nextEpisode.sources[0]
-                          : winningSource,
+                        winningSource,
                         detailItem.kind === 'series' ? nextEpisode : undefined
                       )
                     }
@@ -519,6 +680,9 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                     <Play className="w-4 h-4 fill-current shrink-0" />
                     <span>
                       {progress && !progress.completed ? 'Continuar · ' : ''}
+                      {detailItem.kind === 'series' && nextEpisode
+                        ? `T${nextEpisode.seasonNumber}E${nextEpisode.episodeNumber} · `
+                        : ''}
                       {renderRecommendedCtaLabel()}
                     </span>
                   </button>
@@ -819,7 +983,29 @@ export const DetailModal: React.FC<DetailModalProps> = ({
               {detailItem.kind === 'series' && (seasonTabs.length > 0 || xtreamEpisodesLoading || xtreamEpisodesError) && (
                 <div className="pt-4 border-t border-white/[0.08]">
                   <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-                    <h3 className="font-display text-base font-bold text-white">Episodios</h3>
+                    <div className="flex items-center gap-3">
+                      <h3 className="font-display text-base font-bold text-white">Episodios</h3>
+                      {seasonEpisodes.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            markSeasonWatched(
+                              detailItem.id,
+                              seasonEpisodes.map((e) => e.id),
+                              allSeriesEpisodeIds
+                            )
+                          }
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                            allSeasonWatched
+                              ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300'
+                              : 'bg-white/[0.05] border-white/10 text-slate-300 hover:text-white hover:bg-white/10'
+                          }`}
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>{allSeasonWatched ? 'Temporada vista' : 'Marcar temporada vista'}</span>
+                        </button>
+                      )}
+                    </div>
                     {seasonTabs.length > 0 && (
                       <div className="flex flex-wrap items-center gap-1.5 bg-[#121620] p-1 rounded-lg border border-white/[0.08]">
                         {seasonTabs.slice(0, 20).map((s) => (
@@ -926,7 +1112,9 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                                 </span>
                                 <button
                                   type="button"
-                                  onClick={() => toggleWatchedEpisode(detailItem.id, ep.id)}
+                                  onClick={() =>
+                                    toggleWatchedEpisode(detailItem.id, ep.id, allSeriesEpisodeIds)
+                                  }
                                   className={`inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
                                     epWatched
                                       ? 'bg-emerald-500/15 text-emerald-300'

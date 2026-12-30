@@ -338,6 +338,9 @@ export interface AppSettings {
   sourcePriority: SourceType[];
   preferredStreamFormat: PreferredStreamFormat;
   defaultEpgOffsetHours: number;
+  autoPlayNextEpisode?: boolean;
+  autoSkipIntro?: boolean;
+  hideWatchedInHome?: boolean;
 }
 
 export interface PlaybackSession {
