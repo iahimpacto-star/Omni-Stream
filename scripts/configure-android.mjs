@@ -32,7 +32,10 @@ import zlib from 'node:zlib';
 
 const ROOT = process.cwd();
 const ANDROID_DIR = path.join(ROOT, 'android');
-const APP_MAIN_DIR = path.join(ANDROID_DIR, 'app', 'src', 'main');
+const APP_DIR = path.join(ANDROID_DIR, 'app');
+const APP_BUILD_GRADLE_PATH = path.join(APP_DIR, 'build.gradle');
+const APP_BUILD_GRADLE_KTS_PATH = path.join(APP_DIR, 'build.gradle.kts');
+const APP_MAIN_DIR = path.join(APP_DIR, 'src', 'main');
 const MANIFEST_PATH = path.join(APP_MAIN_DIR, 'AndroidManifest.xml');
 const RES_DIR = path.join(APP_MAIN_DIR, 'res');
 const XML_DIR = path.join(RES_DIR, 'xml');
@@ -41,8 +44,10 @@ const NETWORK_SEC_PATH = path.join(XML_DIR, 'network_security_config.xml');
 const TV_BANNER_PATH = path.join(DRAWABLE_DIR, 'tv_banner.png');
 const JAVA_PKG_DIR = path.join(APP_MAIN_DIR, 'java', 'com', 'omnistream', 'app');
 const LOCAL_RELAY_JAVA_PATH = path.join(JAVA_PKG_DIR, 'LocalIptvRelay.java');
+const NATIVE_PLAYER_JAVA_PATH = path.join(JAVA_PKG_DIR, 'NativePlayerActivity.java');
 const MAIN_ACTIVITY_JAVA_PATH = path.join(JAVA_PKG_DIR, 'MainActivity.java');
 const MAIN_ACTIVITY_KT_PATH = path.join(JAVA_PKG_DIR, 'MainActivity.kt');
+const LIBVLC_DEPENDENCY_VERSION = '3.6.5';
 
 function ensureDir(dir) {
   fs.mkdirSync(dir, { recursive: true });
@@ -264,8 +269,50 @@ function updateAndroidManifest() {
     manifest = manifest.replace('</activity>', deepLinkFilter);
   }
 
+  // 6. Register NativePlayerActivity (LibVLC universal codec fullscreen player)
+  if (!manifest.includes('NativePlayerActivity')) {
+    const playerActivityDecl = `
+        <activity
+            android:name=".NativePlayerActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
+            android:exported="false"
+            android:hardwareAccelerated="true"
+            android:launchMode="singleTop"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+    </application>`;
+    manifest = manifest.replace('</application>', playerActivityDecl);
+  }
+
   fs.writeFileSync(MANIFEST_PATH, manifest, 'utf8');
-  console.log('[configure-android] Updated AndroidManifest.xml (Cleartext HTTP + Network Security + TV/Mobile + Deep Link)');
+  console.log('[configure-android] Updated AndroidManifest.xml (Cleartext HTTP + Network Security + TV/Mobile + Deep Link + NativePlayerActivity)');
+}
+
+function updateAppBuildGradle() {
+  const isKts = !fs.existsSync(APP_BUILD_GRADLE_PATH) && fs.existsSync(APP_BUILD_GRADLE_KTS_PATH);
+  const gradlePath = isKts ? APP_BUILD_GRADLE_KTS_PATH : APP_BUILD_GRADLE_PATH;
+  if (!fs.existsSync(gradlePath)) {
+    console.warn('[configure-android] android/app/build.gradle not found; skipping LibVLC dependency injection.');
+    return;
+  }
+
+  let gradle = fs.readFileSync(gradlePath, 'utf8');
+  if (gradle.includes('org.videolan.android:libvlc-all')) {
+    console.log('[configure-android] LibVLC universal codec dependency already present in app build.gradle');
+    return;
+  }
+
+  const depLine = isKts
+    ? `    implementation("org.videolan.android:libvlc-all:${LIBVLC_DEPENDENCY_VERSION}")`
+    : `    implementation 'org.videolan.android:libvlc-all:${LIBVLC_DEPENDENCY_VERSION}'`;
+
+  if (/dependencies\s*\{/.test(gradle)) {
+    gradle = gradle.replace(/dependencies\s*\{/, `dependencies {\n${depLine}`);
+  } else {
+    gradle += `\ndependencies {\n${depLine}\n}\n`;
+  }
+
+  fs.writeFileSync(gradlePath, gradle, 'utf8');
+  console.log(`[configure-android] Added org.videolan.android:libvlc-all:${LIBVLC_DEPENDENCY_VERSION} to ${path.basename(gradlePath)}`);
 }
 
 function writeLocalIptvRelay() {
@@ -861,6 +908,880 @@ public final class LocalIptvRelay {
   console.log('[configure-android] Wrote LocalIptvRelay.java (127.0.0.1 loopback IPTV stream relay)');
 }
 
+function writeNativePlayerActivity() {
+  ensureDir(JAVA_PKG_DIR);
+  const java = `package com.omnistream.app;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.pm.ActivityInfo;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.SeekBar;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.videolan.libvlc.LibVLC;
+import org.videolan.libvlc.Media;
+import org.videolan.libvlc.MediaPlayer;
+import org.videolan.libvlc.util.VLCVideoLayout;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Embedded Universal Codec Player powered by LibVLC 3.6.5.
+ * Decodes H.264, H.265/HEVC (8/10-bit), AV1, VP9, MPEG-2, VC-1 + AC3, E-AC3 (Dolby Digital+),
+ * DTS, TrueHD, MP2, AAC, Opus, FLAC across MPEG-TS, HLS, MKV, MP4, AVI, FLV, and RTSP
+ * with hardware acceleration and automatic software fallback.
+ */
+public class NativePlayerActivity extends Activity {
+    public interface EventBridge {
+        void onChannelChanged(String channelId, int index);
+        void onFavoriteToggled(String channelId, boolean isFavorite);
+        void onProgress(long currentSec, long durationSec, String channelId);
+        void onClosed(String channelId, long currentSec, long durationSec);
+    }
+
+    public static volatile String pendingPayloadJson = null;
+    public static volatile EventBridge eventBridge = null;
+
+    private static final class ChannelEntry {
+        String id;
+        int number;
+        String name;
+        String group;
+        String url;
+        String fallbackUrl;
+        String subtitle;
+        boolean isFavorite;
+    }
+
+    private LibVLC libVLC;
+    private MediaPlayer mediaPlayer;
+    private VLCVideoLayout videoLayout;
+    private FrameLayout rootLayout;
+    private LinearLayout topBar;
+    private LinearLayout bottomBar;
+    private LinearLayout errorPanel;
+    private ProgressBar loadingSpinner;
+    private TextView dialBadge;
+    private TextView titleView;
+    private TextView subtitleView;
+    private TextView statusView;
+    private TextView errorTextView;
+    private TextView timeCurrentView;
+    private TextView timeTotalView;
+    private SeekBar seekBar;
+    private Button playPauseBtn;
+    private Button favBtn;
+    private Button aspectBtn;
+    private LinearLayout vodSeekRow;
+
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final List<ChannelEntry> channels = new ArrayList<>();
+    private int currentIndex = -1;
+    private String currentUrl = "";
+    private String currentFallbackUrl = "";
+    private String currentTitle = "OmniStream";
+    private String currentSubtitle = "";
+    private String currentChannelId = "";
+    private int currentChannelNumber = 0;
+    private boolean isLive = true;
+    private boolean isFavorite = false;
+    private long initialStartSec = 0L;
+    private boolean startApplied = false;
+    private boolean triedFallback = false;
+    private boolean osdVisible = true;
+    private boolean userSeeking = false;
+    private int scaleModeIndex = 0;
+    private long lastKnownTimeMs = 0L;
+    private long lastKnownLengthMs = 0L;
+
+    private static final MediaPlayer.ScaleType[] SCALE_MODES = new MediaPlayer.ScaleType[] {
+        MediaPlayer.ScaleType.SURFACE_BEST_FIT,
+        MediaPlayer.ScaleType.SURFACE_FILL,
+        MediaPlayer.ScaleType.SURFACE_16_9,
+        MediaPlayer.ScaleType.SURFACE_4_3
+    };
+    private static final String[] SCALE_LABELS = new String[] {
+        "Ajustar", "Rellenar", "16:9", "4:3"
+    };
+
+    private final Runnable hideOsdRunnable = () -> setOsdVisible(false);
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        enableImmersiveMode();
+
+        parseLaunchPayload();
+        buildUi();
+        initLibVlc();
+        updateHeaderTexts();
+        showOsdTemporarily();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (mediaPlayer != null && videoLayout != null) {
+            mediaPlayer.attachViews(videoLayout, null, true, false);
+            mediaPlayer.setVideoScale(SCALE_MODES[scaleModeIndex]);
+            playCurrentSource(false);
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        uiHandler.removeCallbacks(hideOsdRunnable);
+        reportProgressSnapshot();
+        if (mediaPlayer != null) {
+            try {
+                mediaPlayer.stop();
+                mediaPlayer.detachViews();
+            } catch (Exception ignored) {
+                // ignore stop error
+            }
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        uiHandler.removeCallbacks(hideOsdRunnable);
+        EventBridge bridge = eventBridge;
+        if (bridge != null) {
+            bridge.onClosed(currentChannelId, lastKnownTimeMs / 1000L, lastKnownLengthMs / 1000L);
+        }
+        if (mediaPlayer != null) {
+            try {
+                mediaPlayer.release();
+            } catch (Exception ignored) {
+                // ignore
+            }
+            mediaPlayer = null;
+        }
+        if (libVLC != null) {
+            try {
+                libVLC.release();
+            } catch (Exception ignored) {
+                // ignore
+            }
+            libVLC = null;
+        }
+    }
+
+    private void enableImmersiveMode() {
+        try {
+            View decor = getWindow().getDecorView();
+            decor.setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_FULLSCREEN
+            );
+        } catch (Exception ignored) {
+            // ignore on older TV devices
+        }
+    }
+
+    private void parseLaunchPayload() {
+        String raw = pendingPayloadJson;
+        if (raw == null && getIntent() != null) {
+            raw = getIntent().getStringExtra("payload");
+        }
+        if (raw == null || raw.trim().isEmpty()) {
+            return;
+        }
+        try {
+            JSONObject obj = new JSONObject(raw);
+            currentUrl = obj.optString("url", "");
+            currentFallbackUrl = obj.optString("fallbackUrl", "");
+            currentTitle = obj.optString("title", "OmniStream");
+            currentSubtitle = obj.optString("subtitle", "");
+            currentChannelId = obj.optString("channelId", "");
+            currentChannelNumber = obj.optInt("channelNumber", 0);
+            isLive = obj.optBoolean("isLive", true);
+            isFavorite = obj.optBoolean("isFavorite", false);
+            initialStartSec = Math.max(0L, obj.optLong("startTimeSec", 0L));
+            currentIndex = obj.optInt("currentIndex", -1);
+
+            channels.clear();
+            JSONArray arr = obj.optJSONArray("channels");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject c = arr.optJSONObject(i);
+                    if (c == null) continue;
+                    ChannelEntry entry = new ChannelEntry();
+                    entry.id = c.optString("id", "");
+                    entry.number = c.optInt("number", i + 1);
+                    entry.name = c.optString("name", "Canal");
+                    entry.group = c.optString("group", "");
+                    entry.url = c.optString("url", "");
+                    entry.fallbackUrl = c.optString("fallbackUrl", "");
+                    entry.subtitle = c.optString("subtitle", "");
+                    entry.isFavorite = c.optBoolean("isFavorite", false);
+                    channels.add(entry);
+                    if (currentIndex < 0 && !currentChannelId.isEmpty() && currentChannelId.equals(entry.id)) {
+                        currentIndex = i;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // fallback to defaults
+        }
+    }
+
+    private void initLibVlc() {
+        ArrayList<String> options = new ArrayList<>();
+        options.add("--network-caching=1500");
+        options.add("--live-caching=1500");
+        options.add("--file-caching=1500");
+        options.add("--http-reconnect");
+        options.add("--http-user-agent=TiviMate/4.7.0 (Linux; Android 13)");
+        options.add("--avcodec-fast");
+        options.add("--audio-time-stretch");
+
+        libVLC = new LibVLC(this, options);
+        mediaPlayer = new MediaPlayer(libVLC);
+        mediaPlayer.setEventListener(event -> uiHandler.post(() -> handleVlcEvent(event)));
+    }
+
+    private void handleVlcEvent(MediaPlayer.Event event) {
+        if (event == null || mediaPlayer == null) return;
+        switch (event.type) {
+            case MediaPlayer.Event.Opening:
+                loadingSpinner.setVisibility(View.VISIBLE);
+                errorPanel.setVisibility(View.GONE);
+                statusView.setText("Conectando...");
+                break;
+            case MediaPlayer.Event.Buffering:
+                float pct = event.getBuffering();
+                if (pct < 99f) {
+                    loadingSpinner.setVisibility(View.VISIBLE);
+                    statusView.setText(String.format(Locale.US, "Cargando %d%%", Math.round(pct)));
+                } else {
+                    loadingSpinner.setVisibility(View.GONE);
+                    statusView.setText(isLive ? "EN DIRECTO" : "Reproduciendo");
+                }
+                break;
+            case MediaPlayer.Event.Playing:
+                loadingSpinner.setVisibility(View.GONE);
+                errorPanel.setVisibility(View.GONE);
+                playPauseBtn.setText("❚❚");
+                statusView.setText(isLive ? "EN DIRECTO" : "Reproduciendo");
+                if (!isLive && !startApplied && initialStartSec > 5L) {
+                    startApplied = true;
+                    mediaPlayer.setTime(initialStartSec * 1000L);
+                }
+                break;
+            case MediaPlayer.Event.Paused:
+                playPauseBtn.setText("▶");
+                statusView.setText("En pausa");
+                break;
+            case MediaPlayer.Event.TimeChanged:
+                lastKnownTimeMs = event.getTimeChanged();
+                lastKnownLengthMs = mediaPlayer.getLength();
+                if (!isLive && !userSeeking && lastKnownLengthMs > 0L) {
+                    seekBar.setMax((int) (lastKnownLengthMs / 1000L));
+                    seekBar.setProgress((int) (lastKnownTimeMs / 1000L));
+                    timeCurrentView.setText(formatTime(lastKnownTimeMs));
+                    timeTotalView.setText(formatTime(lastKnownLengthMs));
+                }
+                break;
+            case MediaPlayer.Event.LengthChanged:
+                lastKnownLengthMs = event.getLengthChanged();
+                if (!isLive && lastKnownLengthMs > 0L) {
+                    seekBar.setMax((int) (lastKnownLengthMs / 1000L));
+                    timeTotalView.setText(formatTime(lastKnownLengthMs));
+                }
+                break;
+            case MediaPlayer.Event.EndReached:
+                if (isLive) {
+                    // Live stream ended or dropped — reconnect automatically once
+                    playCurrentSource(false);
+                } else {
+                    playPauseBtn.setText("▶");
+                    statusView.setText("Finalizado");
+                    setOsdVisible(true);
+                }
+                break;
+            case MediaPlayer.Event.EncounteredError:
+                loadingSpinner.setVisibility(View.GONE);
+                if (!triedFallback && currentFallbackUrl != null && !currentFallbackUrl.isEmpty() && !currentFallbackUrl.equals(currentUrl)) {
+                    triedFallback = true;
+                    statusView.setText("Reconectando por relay local...");
+                    playCurrentSource(true);
+                } else {
+                    statusView.setText("Error de señal");
+                    errorTextView.setText("No se pudo abrir esta emisión. Comprueba tu conexión o prueba otro canal.");
+                    errorPanel.setVisibility(View.VISIBLE);
+                    setOsdVisible(true);
+                }
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void playCurrentSource(boolean useFallback) {
+        if (libVLC == null || mediaPlayer == null) return;
+        String targetUrl = useFallback && currentFallbackUrl != null && !currentFallbackUrl.isEmpty()
+            ? currentFallbackUrl
+            : currentUrl;
+        if (targetUrl == null || targetUrl.trim().isEmpty()) {
+            errorTextView.setText("Dirección de reproducción vacía.");
+            errorPanel.setVisibility(View.VISIBLE);
+            return;
+        }
+        if (!useFallback) {
+            triedFallback = false;
+        }
+        errorPanel.setVisibility(View.GONE);
+        loadingSpinner.setVisibility(View.VISIBLE);
+        statusView.setText("Conectando...");
+
+        try {
+            mediaPlayer.stop();
+            Media media = new Media(libVLC, Uri.parse(targetUrl));
+            media.setHWDecoderEnabled(true, false);
+            media.addOption(":network-caching=1500");
+            media.addOption(":live-caching=1500");
+            media.addOption(":http-reconnect");
+            media.addOption(":http-user-agent=TiviMate/4.7.0 (Linux; Android 13)");
+            mediaPlayer.setMedia(media);
+            media.release();
+            mediaPlayer.play();
+        } catch (Exception e) {
+            loadingSpinner.setVisibility(View.GONE);
+            errorTextView.setText("Error al iniciar reproducción: " + e.getMessage());
+            errorPanel.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void switchChannelByDelta(int delta) {
+        if (!isLive || channels.isEmpty()) return;
+        int nextIdx = currentIndex < 0
+            ? 0
+            : (currentIndex + delta + channels.size()) % channels.size();
+        ChannelEntry ch = channels.get(nextIdx);
+        currentIndex = nextIdx;
+        currentChannelId = ch.id;
+        currentChannelNumber = ch.number;
+        currentTitle = ch.name;
+        currentSubtitle = ch.subtitle != null && !ch.subtitle.isEmpty() ? ch.subtitle : ch.group;
+        currentUrl = ch.url;
+        currentFallbackUrl = ch.fallbackUrl;
+        isFavorite = ch.isFavorite;
+        startApplied = false;
+        updateHeaderTexts();
+        showOsdTemporarily();
+        playCurrentSource(false);
+
+        EventBridge bridge = eventBridge;
+        if (bridge != null) {
+            bridge.onChannelChanged(ch.id, nextIdx);
+        }
+    }
+
+    private void toggleFavoriteCurrent() {
+        if (!isLive || currentChannelId == null || currentChannelId.isEmpty()) return;
+        isFavorite = !isFavorite;
+        if (currentIndex >= 0 && currentIndex < channels.size()) {
+            channels.get(currentIndex).isFavorite = isFavorite;
+        }
+        updateFavButtonVisual();
+        Toast.makeText(
+            this,
+            isFavorite ? "Añadido a Favoritos" : "Quitado de Favoritos",
+            Toast.LENGTH_SHORT
+        ).show();
+        EventBridge bridge = eventBridge;
+        if (bridge != null) {
+            bridge.onFavoriteToggled(currentChannelId, isFavorite);
+        }
+    }
+
+    private void showAudioTracksDialog() {
+        if (mediaPlayer == null) return;
+        MediaPlayer.TrackDescription[] tracks = mediaPlayer.getAudioTracks();
+        if (tracks == null || tracks.length == 0) {
+            Toast.makeText(this, "Sin pistas de audio adicionales detectadas", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        int currentTrackId = mediaPlayer.getAudioTrack();
+        String[] labels = new String[tracks.length];
+        int checked = 0;
+        for (int i = 0; i < tracks.length; i++) {
+            labels[i] = tracks[i].name != null && !tracks[i].name.isEmpty()
+                ? tracks[i].name
+                : ("Pista de audio " + (i + 1));
+            if (tracks[i].id == currentTrackId) checked = i;
+        }
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Pista de audio")
+            .setSingleChoiceItems(labels, checked, (dialog, which) -> {
+                mediaPlayer.setAudioTrack(tracks[which].id);
+                Toast.makeText(this, "Audio: " + labels[which], Toast.LENGTH_SHORT).show();
+                dialog.dismiss();
+            })
+            .setNegativeButton("Cerrar", null)
+            .show();
+    }
+
+    private void showSubtitleTracksDialog() {
+        if (mediaPlayer == null) return;
+        MediaPlayer.TrackDescription[] tracks = mediaPlayer.getSpuTracks();
+        if (tracks == null || tracks.length == 0) {
+            Toast.makeText(this, "Sin subtítulos embebidos en esta señal", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        int currentSpuId = mediaPlayer.getSpuTrack();
+        String[] labels = new String[tracks.length];
+        int checked = 0;
+        for (int i = 0; i < tracks.length; i++) {
+            labels[i] = tracks[i].id == -1
+                ? "Desactivados"
+                : (tracks[i].name != null && !tracks[i].name.isEmpty() ? tracks[i].name : ("Subtítulo " + (i + 1)));
+            if (tracks[i].id == currentSpuId) checked = i;
+        }
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Subtítulos")
+            .setSingleChoiceItems(labels, checked, (dialog, which) -> {
+                mediaPlayer.setSpuTrack(tracks[which].id);
+                Toast.makeText(this, "Subtítulos: " + labels[which], Toast.LENGTH_SHORT).show();
+                dialog.dismiss();
+            })
+            .setNegativeButton("Cerrar", null)
+            .show();
+    }
+
+    private void cycleScaleMode() {
+        scaleModeIndex = (scaleModeIndex + 1) % SCALE_MODES.length;
+        if (mediaPlayer != null) {
+            mediaPlayer.setVideoScale(SCALE_MODES[scaleModeIndex]);
+        }
+        aspectBtn.setText(SCALE_LABELS[scaleModeIndex]);
+        Toast.makeText(this, "Formato: " + SCALE_LABELS[scaleModeIndex], Toast.LENGTH_SHORT).show();
+        showOsdTemporarily();
+    }
+
+    private void reportProgressSnapshot() {
+        EventBridge bridge = eventBridge;
+        if (bridge != null && !isLive && lastKnownLengthMs > 0L) {
+            bridge.onProgress(lastKnownTimeMs / 1000L, lastKnownLengthMs / 1000L, currentChannelId);
+        }
+    }
+
+    private void updateHeaderTexts() {
+        if (isLive && currentChannelNumber > 0) {
+            dialBadge.setVisibility(View.VISIBLE);
+            dialBadge.setText(String.format(Locale.US, "%02d", currentChannelNumber));
+        } else {
+            dialBadge.setVisibility(View.GONE);
+        }
+        titleView.setText(currentTitle != null ? currentTitle : "OmniStream");
+        if (currentSubtitle != null && !currentSubtitle.trim().isEmpty()) {
+            subtitleView.setVisibility(View.VISIBLE);
+            subtitleView.setText(currentSubtitle);
+        } else {
+            subtitleView.setVisibility(View.GONE);
+        }
+        updateFavButtonVisual();
+    }
+
+    private void updateFavButtonVisual() {
+        if (favBtn == null) return;
+        favBtn.setVisibility(isLive ? View.VISIBLE : View.GONE);
+        favBtn.setText(isFavorite ? "★ Favorito" : "☆ Favorito");
+        favBtn.setTextColor(isFavorite ? Color.parseColor("#FBBF24") : Color.WHITE);
+    }
+
+    private void setOsdVisible(boolean visible) {
+        osdVisible = visible;
+        int vis = visible ? View.VISIBLE : View.GONE;
+        topBar.setVisibility(vis);
+        bottomBar.setVisibility(vis);
+        if (visible) {
+            enableImmersiveMode();
+        }
+    }
+
+    private void showOsdTemporarily() {
+        setOsdVisible(true);
+        uiHandler.removeCallbacks(hideOsdRunnable);
+        uiHandler.postDelayed(hideOsdRunnable, 5500L);
+    }
+
+    private int dp(int v) {
+        return Math.round(TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()
+        ));
+    }
+
+    private Button makeControlButton(String text, boolean primary) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setTextColor(primary ? Color.parseColor("#060910") : Color.WHITE);
+        b.setPadding(dp(14), dp(8), dp(14), dp(8));
+        b.setMinimumWidth(dp(44));
+        b.setMinimumHeight(dp(42));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(10));
+        bg.setColor(primary ? Color.parseColor("#0099FF") : Color.parseColor("#CC141B29"));
+        bg.setStroke(dp(1), primary ? Color.parseColor("#38BDF8") : Color.parseColor("#33FFFFFF"));
+        b.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        lp.setMargins(dp(4), 0, dp(4), 0);
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private void buildUi() {
+        rootLayout = new FrameLayout(this);
+        rootLayout.setBackgroundColor(Color.BLACK);
+
+        videoLayout = new VLCVideoLayout(this);
+        rootLayout.addView(videoLayout, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+
+        // Tap surface toggles OSD
+        View tapLayer = new View(this);
+        tapLayer.setBackgroundColor(Color.TRANSPARENT);
+        tapLayer.setOnClickListener(v -> {
+            if (osdVisible) {
+                setOsdVisible(false);
+            } else {
+                showOsdTemporarily();
+            }
+        });
+        rootLayout.addView(tapLayer, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+
+        // Center loading spinner
+        loadingSpinner = new ProgressBar(this);
+        FrameLayout.LayoutParams spinLp = new FrameLayout.LayoutParams(dp(52), dp(52), Gravity.CENTER);
+        rootLayout.addView(loadingSpinner, spinLp);
+
+        // Error overlay
+        errorPanel = new LinearLayout(this);
+        errorPanel.setOrientation(LinearLayout.VERTICAL);
+        errorPanel.setGravity(Gravity.CENTER);
+        errorPanel.setPadding(dp(24), dp(20), dp(24), dp(20));
+        errorPanel.setBackgroundColor(Color.parseColor("#E6060910"));
+        errorPanel.setVisibility(View.GONE);
+
+        errorTextView = new TextView(this);
+        errorTextView.setTextColor(Color.WHITE);
+        errorTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        errorTextView.setGravity(Gravity.CENTER);
+        errorPanel.addView(errorTextView);
+
+        Button retryBtn = makeControlButton("Reintentar conexión", true);
+        retryBtn.setOnClickListener(v -> playCurrentSource(false));
+        LinearLayout.LayoutParams retryLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        retryLp.topMargin = dp(14);
+        errorPanel.addView(retryBtn, retryLp);
+        rootLayout.addView(errorPanel, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER
+        ));
+
+        // Top Bar (Movistar Plus+ style)
+        topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setPadding(dp(18), dp(14), dp(18), dp(20));
+        GradientDrawable topGrad = new GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[] { Color.parseColor("#E6060910"), Color.parseColor("#00060910") }
+        );
+        topBar.setBackground(topGrad);
+
+        Button backBtn = makeControlButton("← Volver", false);
+        backBtn.setOnClickListener(v -> finish());
+        topBar.addView(backBtn);
+
+        dialBadge = new TextView(this);
+        dialBadge.setTextColor(Color.parseColor("#060910"));
+        dialBadge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        dialBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        dialBadge.setPadding(dp(9), dp(4), dp(9), dp(4));
+        GradientDrawable dialBg = new GradientDrawable();
+        dialBg.setCornerRadius(dp(6));
+        dialBg.setColor(Color.parseColor("#0099FF"));
+        dialBadge.setBackground(dialBg);
+        LinearLayout.LayoutParams dialLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        dialLp.setMargins(dp(10), 0, dp(10), 0);
+        topBar.addView(dialBadge, dialLp);
+
+        LinearLayout titleBox = new LinearLayout(this);
+        titleBox.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams titleBoxLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        titleBoxLp.setMargins(dp(4), 0, dp(10), 0);
+
+        titleView = new TextView(this);
+        titleView.setTextColor(Color.WHITE);
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
+        titleView.setTypeface(Typeface.DEFAULT_BOLD);
+        titleView.setSingleLine(true);
+        titleView.setEllipsize(TextUtils.TruncateAt.END);
+        titleBox.addView(titleView);
+
+        subtitleView = new TextView(this);
+        subtitleView.setTextColor(Color.parseColor("#CBD5E1"));
+        subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        subtitleView.setSingleLine(true);
+        subtitleView.setEllipsize(TextUtils.TruncateAt.END);
+        titleBox.addView(subtitleView);
+
+        topBar.addView(titleBox, titleBoxLp);
+
+        statusView = new TextView(this);
+        statusView.setTextColor(Color.parseColor("#38BDF8"));
+        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        statusView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        statusView.setPadding(dp(8), 0, dp(8), 0);
+        topBar.addView(statusView);
+
+        favBtn = makeControlButton("☆ Favorito", false);
+        favBtn.setOnClickListener(v -> {
+            toggleFavoriteCurrent();
+            showOsdTemporarily();
+        });
+        topBar.addView(favBtn);
+
+        rootLayout.addView(topBar, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP
+        ));
+
+        // Bottom Bar
+        bottomBar = new LinearLayout(this);
+        bottomBar.setOrientation(LinearLayout.VERTICAL);
+        bottomBar.setPadding(dp(18), dp(22), dp(18), dp(16));
+        GradientDrawable botGrad = new GradientDrawable(
+            GradientDrawable.Orientation.BOTTOM_TOP,
+            new int[] { Color.parseColor("#EE060910"), Color.parseColor("#00060910") }
+        );
+        bottomBar.setBackground(botGrad);
+
+        // VOD Seek row
+        vodSeekRow = new LinearLayout(this);
+        vodSeekRow.setOrientation(LinearLayout.HORIZONTAL);
+        vodSeekRow.setGravity(Gravity.CENTER_VERTICAL);
+        vodSeekRow.setVisibility(isLive ? View.GONE : View.VISIBLE);
+
+        timeCurrentView = new TextView(this);
+        timeCurrentView.setTextColor(Color.WHITE);
+        timeCurrentView.setTypeface(Typeface.MONOSPACE);
+        timeCurrentView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        timeCurrentView.setText("00:00");
+        vodSeekRow.addView(timeCurrentView);
+
+        seekBar = new SeekBar(this);
+        LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        seekLp.setMargins(dp(10), 0, dp(10), 0);
+        seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                if (fromUser) {
+                    timeCurrentView.setText(formatTime(progress * 1000L));
+                }
+            }
+            @Override
+            public void onStartTrackingTouch(SeekBar sb) {
+                userSeeking = true;
+                uiHandler.removeCallbacks(hideOsdRunnable);
+            }
+            @Override
+            public void onStopTrackingTouch(SeekBar sb) {
+                userSeeking = false;
+                if (mediaPlayer != null) {
+                    mediaPlayer.setTime(sb.getProgress() * 1000L);
+                }
+                showOsdTemporarily();
+            }
+        });
+        vodSeekRow.addView(seekBar, seekLp);
+
+        timeTotalView = new TextView(this);
+        timeTotalView.setTextColor(Color.parseColor("#94A3B8"));
+        timeTotalView.setTypeface(Typeface.MONOSPACE);
+        timeTotalView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        timeTotalView.setText("00:00");
+        vodSeekRow.addView(timeTotalView);
+
+        bottomBar.addView(vodSeekRow);
+
+        // Controls row
+        LinearLayout controlsRow = new LinearLayout(this);
+        controlsRow.setOrientation(LinearLayout.HORIZONTAL);
+        controlsRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams ctrlRowLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        ctrlRowLp.topMargin = dp(8);
+
+        playPauseBtn = makeControlButton("❚❚", true);
+        playPauseBtn.setOnClickListener(v -> {
+            if (mediaPlayer != null) {
+                if (mediaPlayer.isPlaying()) {
+                    mediaPlayer.pause();
+                } else {
+                    mediaPlayer.play();
+                }
+            }
+            showOsdTemporarily();
+        });
+        controlsRow.addView(playPauseBtn);
+
+        if (isLive) {
+            Button chPrev = makeControlButton("CH -", false);
+            chPrev.setOnClickListener(v -> switchChannelByDelta(-1));
+            controlsRow.addView(chPrev);
+
+            Button chNext = makeControlButton("CH +", false);
+            chNext.setOnClickListener(v -> switchChannelByDelta(1));
+            controlsRow.addView(chNext);
+        } else {
+            Button rewBtn = makeControlButton("-10s", false);
+            rewBtn.setOnClickListener(v -> {
+                if (mediaPlayer != null) {
+                    mediaPlayer.setTime(Math.max(0L, mediaPlayer.getTime() - 10000L));
+                }
+                showOsdTemporarily();
+            });
+            controlsRow.addView(rewBtn);
+
+            Button fwdBtn = makeControlButton("+10s", false);
+            fwdBtn.setOnClickListener(v -> {
+                if (mediaPlayer != null) {
+                    long next = mediaPlayer.getTime() + 10000L;
+                    if (lastKnownLengthMs > 0L) next = Math.min(lastKnownLengthMs, next);
+                    mediaPlayer.setTime(next);
+                }
+                showOsdTemporarily();
+            });
+            controlsRow.addView(fwdBtn);
+        }
+
+        View spacer = new View(this);
+        controlsRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        Button audioBtn = makeControlButton("Audio", false);
+        audioBtn.setOnClickListener(v -> {
+            showAudioTracksDialog();
+            showOsdTemporarily();
+        });
+        controlsRow.addView(audioBtn);
+
+        Button subsBtn = makeControlButton("Subtítulos", false);
+        subsBtn.setOnClickListener(v -> {
+            showSubtitleTracksDialog();
+            showOsdTemporarily();
+        });
+        controlsRow.addView(subsBtn);
+
+        aspectBtn = makeControlButton(SCALE_LABELS[scaleModeIndex], false);
+        aspectBtn.setOnClickListener(v -> cycleScaleMode());
+        controlsRow.addView(aspectBtn);
+
+        bottomBar.addView(controlsRow, ctrlRowLp);
+
+        rootLayout.addView(bottomBar, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM
+        ));
+
+        setContentView(rootLayout);
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            if (osdVisible) {
+                setOsdVisible(false);
+                return true;
+            }
+            finish();
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_CHANNEL_UP || (isLive && !osdVisible && keyCode == KeyEvent.KEYCODE_DPAD_UP)) {
+            switchChannelByDelta(1);
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_CHANNEL_DOWN || (isLive && !osdVisible && keyCode == KeyEvent.KEYCODE_DPAD_DOWN)) {
+            switchChannelByDelta(-1);
+            return true;
+        }
+        if (!isLive && !osdVisible && keyCode == KeyEvent.KEYCODE_DPAD_LEFT && mediaPlayer != null) {
+            mediaPlayer.setTime(Math.max(0L, mediaPlayer.getTime() - 10000L));
+            showOsdTemporarily();
+            return true;
+        }
+        if (!isLive && !osdVisible && keyCode == KeyEvent.KEYCODE_DPAD_RIGHT && mediaPlayer != null) {
+            mediaPlayer.setTime(mediaPlayer.getTime() + 10000L);
+            showOsdTemporarily();
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || (!osdVisible && (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER))) {
+            showOsdTemporarily();
+            return true;
+        }
+        showOsdTemporarily();
+        return super.onKeyDown(keyCode, event);
+    }
+
+    private static String formatTime(long ms) {
+        long totalSec = Math.max(0L, ms / 1000L);
+        long h = totalSec / 3600L;
+        long m = (totalSec % 3600L) / 60L;
+        long s = totalSec % 60L;
+        if (h > 0L) {
+            return String.format(Locale.US, "%d:%02d:%02d", h, m, s);
+        }
+        return String.format(Locale.US, "%02d:%02d", m, s);
+    }
+}
+`;
+  fs.writeFileSync(NATIVE_PLAYER_JAVA_PATH, java, 'utf8');
+  console.log('[configure-android] Wrote NativePlayerActivity.java (LibVLC universal codec player)');
+}
+
 function writeMainActivity() {
   ensureDir(JAVA_PKG_DIR);
 
@@ -869,15 +1790,19 @@ function writeMainActivity() {
     const kotlin = `package com.omnistream.app
 
 import android.app.UiModeManager
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Bundle
 import android.view.WindowManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebSettings
 import com.getcapacitor.BridgeActivity
+import org.json.JSONObject
 
 class MainActivity : BridgeActivity() {
     private var localIptvRelay: LocalIptvRelay? = null
+    private var nativePlayerBridgeAttached: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -899,6 +1824,7 @@ class MainActivity : BridgeActivity() {
     }
 
     override fun onDestroy() {
+        NativePlayerActivity.eventBridge = null
         localIptvRelay?.stop()
         localIptvRelay = null
         super.onDestroy()
@@ -911,6 +1837,57 @@ class MainActivity : BridgeActivity() {
         localIptvRelay?.start()
     }
 
+    private fun dispatchWebEvent(eventName: String, detailJson: String) {
+        val webView = this.bridge?.webView ?: return
+        val js = "window.dispatchEvent(new CustomEvent('" + eventName + "', { detail: " + detailJson + " }));"
+        webView.post { webView.evaluateJavascript(js, null) }
+    }
+
+    inner class NativePlayerJsBridge {
+        @JavascriptInterface
+        fun isAvailable(): Boolean = true
+
+        @JavascriptInterface
+        fun play(payloadJson: String) {
+            NativePlayerActivity.pendingPayloadJson = payloadJson
+            NativePlayerActivity.eventBridge = object : NativePlayerActivity.EventBridge {
+                override fun onChannelChanged(channelId: String, index: Int) {
+                    val obj = JSONObject()
+                    obj.put("channelId", channelId)
+                    obj.put("index", index)
+                    dispatchWebEvent("omnistream:native-channel-change", obj.toString())
+                }
+
+                override fun onFavoriteToggled(channelId: String, isFavorite: Boolean) {
+                    val obj = JSONObject()
+                    obj.put("channelId", channelId)
+                    obj.put("isFavorite", isFavorite)
+                    dispatchWebEvent("omnistream:native-favorite-toggle", obj.toString())
+                }
+
+                override fun onProgress(currentSec: Long, durationSec: Long, channelId: String) {
+                    val obj = JSONObject()
+                    obj.put("currentTimeSec", currentSec)
+                    obj.put("durationSec", durationSec)
+                    obj.put("channelId", channelId)
+                    dispatchWebEvent("omnistream:native-progress", obj.toString())
+                }
+
+                override fun onClosed(channelId: String, currentSec: Long, durationSec: Long) {
+                    val obj = JSONObject()
+                    obj.put("channelId", channelId)
+                    obj.put("currentTimeSec", currentSec)
+                    obj.put("durationSec", durationSec)
+                    dispatchWebEvent("omnistream:native-closed", obj.toString())
+                }
+            }
+            runOnUiThread {
+                val intent = Intent(this@MainActivity, NativePlayerActivity::class.java)
+                startActivity(intent)
+            }
+        }
+    }
+
     private fun configureWebViewAndTvSignal() {
         val webView = this.bridge?.webView ?: return
         val settings = webView.settings
@@ -919,6 +1896,11 @@ class MainActivity : BridgeActivity() {
         settings.domStorageEnabled = true
         settings.databaseEnabled = true
 
+        if (!nativePlayerBridgeAttached) {
+            webView.addJavascriptInterface(NativePlayerJsBridge(), "OmniNativePlayer")
+            nativePlayerBridgeAttached = true
+        }
+
         val isTv = detectTelevisionHardware()
         val relay = localIptvRelay
         val relayJs = if (relay != null && relay.isRunning) {
@@ -926,7 +1908,8 @@ class MainActivity : BridgeActivity() {
         } else {
             "window.__OMNISTREAM_ANDROID_RELAY__ = null;"
         }
-        val js = "window.__OMNISTREAM_IS_TV__ = " + (if (isTv) "true" else "false") + "; " + relayJs
+        val playerJs = "window.__OMNISTREAM_NATIVE_PLAYER__ = { engine: 'libvlc', version: '${LIBVLC_DEPENDENCY_VERSION}', codecs: 'all' };"
+        val js = "window.__OMNISTREAM_IS_TV__ = " + (if (isTv) "true" else "false") + "; " + relayJs + " " + playerJs
         webView.post { webView.evaluateJavascript(js, null) }
         webView.postDelayed({ webView.evaluateJavascript(js, null) }, 350L)
         webView.postDelayed({ webView.evaluateJavascript(js, null) }, 1500L)
@@ -942,23 +1925,27 @@ class MainActivity : BridgeActivity() {
 }
 `;
     fs.writeFileSync(MAIN_ACTIVITY_KT_PATH, kotlin, 'utf8');
-    console.log('[configure-android] Updated MainActivity.kt (LocalIptvRelay + MIXED_CONTENT_ALWAYS_ALLOW + KeepScreenOn + MediaPlayback)');
+    console.log('[configure-android] Updated MainActivity.kt (LocalIptvRelay + OmniNativePlayer LibVLC Bridge + MIXED_CONTENT_ALWAYS_ALLOW)');
     return;
   }
 
   const java = `package com.omnistream.app;
 
 import android.app.UiModeManager;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.os.Bundle;
 import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import com.getcapacitor.BridgeActivity;
+import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
     private LocalIptvRelay localIptvRelay;
+    private boolean nativePlayerBridgeAttached = false;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -984,6 +1971,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onDestroy() {
+        NativePlayerActivity.eventBridge = null;
         if (localIptvRelay != null) {
             localIptvRelay.stop();
             localIptvRelay = null;
@@ -998,6 +1986,82 @@ public class MainActivity extends BridgeActivity {
         localIptvRelay.start();
     }
 
+    private void dispatchWebEvent(String eventName, String detailJson) {
+        if (this.bridge == null || this.bridge.getWebView() == null) {
+            return;
+        }
+        WebView webView = this.bridge.getWebView();
+        String js = "window.dispatchEvent(new CustomEvent('" + eventName + "', { detail: " + detailJson + " }));";
+        webView.post(() -> webView.evaluateJavascript(js, null));
+    }
+
+    private final class NativePlayerJsBridge {
+        @JavascriptInterface
+        public boolean isAvailable() {
+            return true;
+        }
+
+        @JavascriptInterface
+        public void play(String payloadJson) {
+            NativePlayerActivity.pendingPayloadJson = payloadJson;
+            NativePlayerActivity.eventBridge = new NativePlayerActivity.EventBridge() {
+                @Override
+                public void onChannelChanged(String channelId, int index) {
+                    try {
+                        JSONObject obj = new JSONObject();
+                        obj.put("channelId", channelId);
+                        obj.put("index", index);
+                        dispatchWebEvent("omnistream:native-channel-change", obj.toString());
+                    } catch (Exception ignored) {
+                        // ignore
+                    }
+                }
+
+                @Override
+                public void onFavoriteToggled(String channelId, boolean isFavorite) {
+                    try {
+                        JSONObject obj = new JSONObject();
+                        obj.put("channelId", channelId);
+                        obj.put("isFavorite", isFavorite);
+                        dispatchWebEvent("omnistream:native-favorite-toggle", obj.toString());
+                    } catch (Exception ignored) {
+                        // ignore
+                    }
+                }
+
+                @Override
+                public void onProgress(long currentSec, long durationSec, String channelId) {
+                    try {
+                        JSONObject obj = new JSONObject();
+                        obj.put("currentTimeSec", currentSec);
+                        obj.put("durationSec", durationSec);
+                        obj.put("channelId", channelId);
+                        dispatchWebEvent("omnistream:native-progress", obj.toString());
+                    } catch (Exception ignored) {
+                        // ignore
+                    }
+                }
+
+                @Override
+                public void onClosed(String channelId, long currentSec, long durationSec) {
+                    try {
+                        JSONObject obj = new JSONObject();
+                        obj.put("channelId", channelId);
+                        obj.put("currentTimeSec", currentSec);
+                        obj.put("durationSec", durationSec);
+                        dispatchWebEvent("omnistream:native-closed", obj.toString());
+                    } catch (Exception ignored) {
+                        // ignore
+                    }
+                }
+            };
+            runOnUiThread(() -> {
+                Intent intent = new Intent(MainActivity.this, NativePlayerActivity.class);
+                startActivity(intent);
+            });
+        }
+    }
+
     private void configureWebViewAndTvSignal() {
         if (this.bridge == null || this.bridge.getWebView() == null) {
             return;
@@ -1009,6 +2073,11 @@ public class MainActivity extends BridgeActivity {
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
 
+        if (!nativePlayerBridgeAttached) {
+            webView.addJavascriptInterface(new NativePlayerJsBridge(), "OmniNativePlayer");
+            nativePlayerBridgeAttached = true;
+        }
+
         boolean isTv = detectTelevisionHardware();
         String relayJs = (localIptvRelay != null && localIptvRelay.isRunning())
             ? ("window.__OMNISTREAM_ANDROID_RELAY__ = { port: "
@@ -1019,7 +2088,8 @@ public class MainActivity extends BridgeActivity {
                 + localIptvRelay.getPort()
                 + "' };")
             : "window.__OMNISTREAM_ANDROID_RELAY__ = null;";
-        String js = "window.__OMNISTREAM_IS_TV__ = " + (isTv ? "true" : "false") + "; " + relayJs;
+        String playerJs = "window.__OMNISTREAM_NATIVE_PLAYER__ = { engine: 'libvlc', version: '${LIBVLC_DEPENDENCY_VERSION}', codecs: 'all' };";
+        String js = "window.__OMNISTREAM_IS_TV__ = " + (isTv ? "true" : "false") + "; " + relayJs + " " + playerJs;
         webView.post(() -> webView.evaluateJavascript(js, null));
         webView.postDelayed(() -> webView.evaluateJavascript(js, null), 350L);
         webView.postDelayed(() -> webView.evaluateJavascript(js, null), 1500L);
@@ -1040,7 +2110,7 @@ public class MainActivity extends BridgeActivity {
 }
 `;
   fs.writeFileSync(MAIN_ACTIVITY_JAVA_PATH, java, 'utf8');
-  console.log('[configure-android] Wrote MainActivity.java (LocalIptvRelay + MIXED_CONTENT_ALWAYS_ALLOW + KeepScreenOn + MediaPlayback)');
+  console.log('[configure-android] Wrote MainActivity.java (LocalIptvRelay + OmniNativePlayer LibVLC Bridge + MIXED_CONTENT_ALWAYS_ALLOW)');
 }
 
 function main() {
@@ -1051,9 +2121,11 @@ function main() {
   writeNetworkSecurityConfig();
   ensureTvBanner();
   updateAndroidManifest();
+  updateAppBuildGradle();
   writeLocalIptvRelay();
+  writeNativePlayerActivity();
   writeMainActivity();
-  console.log('[configure-android] Universal Google TV + Android Mobile configuration completed.');
+  console.log('[configure-android] Universal Google TV + Android Mobile configuration completed (with LibVLC Universal Codec Player).');
 }
 
 main();

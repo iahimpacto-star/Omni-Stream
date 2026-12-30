@@ -760,9 +760,123 @@ export interface DetectedIptvGroup {
   regionTag: string;
 }
 
+export const COUNTRY_REGION_LABELS: Record<string, string> = {
+  ES: 'España (ES)',
+  LATAM: 'Latinoamérica',
+  UK: 'Reino Unido (UK)',
+  US: 'EE. UU. / Canadá',
+  FR: 'Francia (FR)',
+  DE: 'Alemania (DE)',
+  IT: 'Italia (IT)',
+  PT: 'Portugal / Brasil',
+  NL: 'Países Bajos / BE',
+  AR: 'Árabe / MENA',
+  TR: 'Turquía (TR)',
+  PL: 'Polonia (PL)',
+  RO: 'Rumanía (RO)',
+  RU: 'Rusia (RU)',
+  GR: 'Grecia (GR)',
+  ADULT: 'Adultos (+18)',
+  Otros: 'Otros / General',
+};
+
+/**
+ * Classifies an IPTV group name (and optional fallback channel language) into a clean
+ * country/region tag so users can filter out UK, FR, DE, AR, Adult, etc. in 1 click.
+ * Explicit non-Spanish country markers (e.g. "Movistar UK", "UK | Sports") are checked
+ * BEFORE generic Spanish/brand keywords so foreign Movistar/DAZN mirrors are accurately tagged.
+ */
+export function detectGroupCountryTag(groupName: string, fallbackLang?: string): string {
+  const raw = (groupName || '').trim();
+  const upper = raw.toUpperCase();
+
+  // 1. Adult / +18 groups first
+  if (/(^|[\s|:\-[/(])(XXX|ADULT|ADULTOS|PORN|EROTIC|\+18|18\+)([\s|:\-\]/)]|$)/i.test(upper)) {
+    return 'ADULT';
+  }
+
+  // 2. Explicit foreign country codes & labels (checked before brand names like Movistar/DAZN)
+  if (
+    /(^|[\s|:\-[/(])(UK|GB|GBR|UNITED KINGDOM|BRITAIN|ENGLAND|SCOTLAND|IRELAND|IE|SKY UK|BT SPORT|TNT UK|BBC|ITV)([\s|:\-\]/)]|$)/i.test(
+      upper
+    ) ||
+    /\bEN\s+UK\b|\bMOVISTAR\s+UK\b/i.test(upper)
+  ) {
+    return 'UK';
+  }
+  if (
+    /(^|[\s|:\-[/(])(US|USA|CA|CAN|CANADA|UNITED STATES|ENGLISH|ENG|EN)([\s|:\-\]/)]|$)/i.test(upper)
+  ) {
+    return 'US';
+  }
+  if (/(^|[\s|:\-[/(])(FR|FRA|FRANCE|FRENCH|FRANCAIS|FRANÇAIS|CANAL\+\s*FR)([\s|:\-\]/)]|$)/i.test(upper)) {
+    return 'FR';
+  }
+  if (/(^|[\s|:\-[/(])(DE|GER|GERMANY|DEUTSCH|AT|AUSTRIA|CH|SWISS|SKY DE)([\s|:\-\]/)]|$)/i.test(upper)) {
+    return 'DE';
+  }
+  if (/(^|[\s|:\-[/(])(IT|ITA|ITALY|ITALIA|ITALIANO|SKY IT)([\s|:\-\]/)]|$)/i.test(upper)) {
+    return 'IT';
+  }
+  if (/(^|[\s|:\-[/(])(PT|POR|PORTUGAL|BR|BRA|BRAZIL|BRASIL|PORTUGUES)([\s|:\-\]/)]|$)/i.test(upper)) {
+    return 'PT';
+  }
+  if (/(^|[\s|:\-[/(])(NL|NED|NETHERLANDS|HOLLAND|BE|BEL|BELGIUM|BELGIQUE)([\s|:\-\]/)]|$)/i.test(upper)) {
+    return 'NL';
+  }
+  if (/(^|[\s|:\-[/(])(AR|ARA|ARAB|ARABIC|MENA|BEIN\s*AR|EGY|EGYPT|UAE|KSA|MA|MAROC|DZ|TN)([\s|:\-\]/)]|$)/i.test(upper)) {
+    return 'AR';
+  }
+  if (/(^|[\s|:\-[/(])(TR|TUR|TURKEY|TURK|TÜRKIYE)([\s|:\-\]/)]|$)/i.test(upper)) {
+    return 'TR';
+  }
+  if (/(^|[\s|:\-[/(])(PL|POL|POLAND|POLSKA)([\s|:\-\]/)]|$)/i.test(upper)) {
+    return 'PL';
+  }
+  if (/(^|[\s|:\-[/(])(RO|ROU|ROMANIA|ROMANA)([\s|:\-\]/)]|$)/i.test(upper)) {
+    return 'RO';
+  }
+  if (/(^|[\s|:\-[/(])(RU|RUS|RUSSIA|UKR|UA)([\s|:\-\]/)]|$)/i.test(upper)) {
+    return 'RU';
+  }
+  if (/(^|[\s|:\-[/(])(GR|GRE|GREECE|GREEK)([\s|:\-\]/)]|$)/i.test(upper)) {
+    return 'GR';
+  }
+
+  // 3. Latin America (distinguished from Spain)
+  if (
+    /(^|[\s|:\-[/(])(LAT|LATAM|LATINO|LATINOAMERICA|MX|MEX|MEXICO|MÉXICO|ARG|ARGENTINA|CO|COL|COLOMBIA|CL|CHL|CHILE|PE|PER|PERU|PERÚ|EC|ECUADOR|VE|VENEZUELA|UY|URUGUAY|PR|DOM|CR|PA|BO|PY|GT|HN|SV|NI|CU)([\s|:\-\]/)]|$)/i.test(
+      upper
+    )
+  ) {
+    return 'LATAM';
+  }
+
+  // 4. Spain (ES) & Spanish domestic bouquets
+  if (
+    /(^|[\s|:\-[/(])(ES|ESP|SPA|ESPAÑA|ESPANA|SPAIN|CASTELLANO|SPANISH|MOVISTAR|M\+|LALIGA|LA LIGA|TDT|AUTONOMICAS|AUTONÓMICAS|CATALUNYA|EUSKADI|GALICIA|ANDALUCIA|DAZN\s*ES)([\s|:\-\]/)]|$)/i.test(
+      upper
+    )
+  ) {
+    return 'ES';
+  }
+
+  // 5. Fallback to detected channel language tag
+  if (fallbackLang) {
+    const fl = fallbackLang.toUpperCase();
+    if (fl === 'ES') return 'ES';
+    if (fl === 'LATAM') return 'LATAM';
+    if (fl === 'UK') return 'UK';
+    if (fl === 'US' || fl === 'EN') return 'US';
+    if (fl === 'FR' || fl === 'DE' || fl === 'IT' || fl === 'PT' || fl === 'AR' || fl === 'TR') return fl;
+  }
+
+  return 'Otros';
+}
+
 /**
  * Detects groups & language/country regions from an imported IPTV playlist so the
- * Post-Import Wizard can let users keep only the groups/languages they want.
+ * Post-Import Wizard & Channel Manager can let users keep only the groups/countries they want.
  */
 export function detectIptvGroupsSummary(channels: LiveChannel[]): DetectedIptvGroup[] {
   const map = new Map<string, { count: number; langCounts: Map<string, number> }>();
@@ -775,43 +889,22 @@ export function detectIptvGroupsSummary(channels: LiveChannel[]): DetectedIptvGr
     map.set(ch.group, entry);
   }
 
-  const normalizeLangToRegion = (lang?: string): string => {
-    if (!lang) return 'General';
-    const upper = lang.toUpperCase();
-    if (upper === 'ES') return 'ES';
-    if (upper === 'LATAM') return 'LATAM';
-    if (upper === 'UK' || upper === 'US' || upper === 'EN') return 'EN / UK';
-    if (upper === 'FR' || upper === 'DE' || upper === 'IT' || upper === 'PT') return upper;
-    return 'General';
-  };
-
-  const detectRegion = (groupName: string, langCounts: Map<string, number>): string => {
-    const upper = groupName.toUpperCase();
-    if (/^(ES|ESP|SPA|ESPAÑA|SPAIN)\b|\bES\s*\||CASTELLANO/i.test(upper)) return 'ES';
-    if (/^(LAT|LATAM|MX|AR|CO|CL|PE)\b|LATINO/i.test(upper)) return 'LATAM';
-    if (/^(UK|US|USA|EN|ENG)\b|ENGLISH/i.test(upper)) return 'EN / UK';
-    if (/^(FR|FRANCE|FRENCH)\b/i.test(upper)) return 'FR';
-    if (/^(DE|GER|DEUTSCH)\b/i.test(upper)) return 'DE';
-    if (/^(IT|ITA|ITALY)\b/i.test(upper)) return 'IT';
-    if (/^(PT|POR|BR|BRAZIL)\b/i.test(upper)) return 'PT';
-
-    let topLang: string | undefined;
-    let topCount = 0;
-    for (const [lang, cnt] of langCounts.entries()) {
-      if (cnt > topCount) {
-        topLang = lang;
-        topCount = cnt;
-      }
-    }
-    return normalizeLangToRegion(topLang);
-  };
-
   return Array.from(map.entries())
-    .map(([name, info]) => ({
-      name,
-      channelCount: info.count,
-      regionTag: detectRegion(name, info.langCounts),
-    }))
+    .map(([name, info]) => {
+      let topLang: string | undefined;
+      let topCount = 0;
+      for (const [lang, cnt] of info.langCounts.entries()) {
+        if (cnt > topCount) {
+          topLang = lang;
+          topCount = cnt;
+        }
+      }
+      return {
+        name,
+        channelCount: info.count,
+        regionTag: detectGroupCountryTag(name, topLang),
+      };
+    })
     .sort((a, b) => b.channelCount - a.channelCount || a.name.localeCompare(b.name, 'es'));
 }
 

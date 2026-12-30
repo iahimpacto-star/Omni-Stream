@@ -29,6 +29,12 @@ export interface StreamStats {
   state: 'loading' | 'playing' | 'paused' | 'fallback';
 }
 
+export interface MediaTrackOption {
+  id: number;
+  label: string;
+  lang?: string;
+}
+
 interface HlsVideoProps {
   src: string;
   format?: 'hls' | 'mp4';
@@ -39,13 +45,17 @@ interface HlsVideoProps {
   startTimeSec?: number;
   playbackRate?: number;
   aspectMode?: AspectRatioMode;
+  selectedAudioTrackId?: number;
+  selectedSubtitleTrackId?: number;
   poster?: string;
   className?: string;
   onTimeUpdate?: (currentSec: number, durationSec: number) => void;
   onStatsUpdate?: (stats: StreamStats) => void;
+  onTracksUpdate?: (audioTracks: MediaTrackOption[], subtitleTracks: MediaTrackOption[]) => void;
   onEnded?: () => void;
   onFatalError?: (reason?: string) => void;
   onOpenExternalPlayer?: () => void;
+  onLaunchNativePlayer?: () => void;
 }
 
 function isLikelyUnsupportedCodecUrl(url: string): boolean {
@@ -79,13 +89,17 @@ export const HlsVideo: React.FC<HlsVideoProps> = ({
   startTimeSec = 0,
   playbackRate = 1,
   aspectMode = 'contain',
+  selectedAudioTrackId,
+  selectedSubtitleTrackId,
   poster,
   className = '',
   onTimeUpdate,
   onStatsUpdate,
+  onTracksUpdate,
   onEnded,
   onFatalError,
   onOpenExternalPlayer,
+  onLaunchNativePlayer,
 }) => {
   const internalRef = useRef<HTMLVideoElement | null>(null);
   const hlsInstanceRef = useRef<Hls | null>(null);
@@ -93,6 +107,7 @@ export const HlsVideo: React.FC<HlsVideoProps> = ({
   const onFatalErrorRef = useRef(onFatalError);
   const onStatsUpdateRef = useRef(onStatsUpdate);
   const onTimeUpdateRef = useRef(onTimeUpdate);
+  const onTracksUpdateRef = useRef(onTracksUpdate);
   const autoPlayRef = useRef(autoPlay);
   const startTimeSecRef = useRef(startTimeSec);
   const playbackRateRef = useRef(playbackRate);
@@ -100,6 +115,7 @@ export const HlsVideo: React.FC<HlsVideoProps> = ({
   onFatalErrorRef.current = onFatalError;
   onStatsUpdateRef.current = onStatsUpdate;
   onTimeUpdateRef.current = onTimeUpdate;
+  onTracksUpdateRef.current = onTracksUpdate;
   autoPlayRef.current = autoPlay;
   startTimeSecRef.current = startTimeSec;
   playbackRateRef.current = playbackRate;
@@ -300,11 +316,29 @@ export const HlsVideo: React.FC<HlsVideoProps> = ({
         hls.loadSource(candidate.url);
         hls.attachMedia(video);
 
+        const emitHlsTracks = () => {
+          if (cancelled || !onTracksUpdateRef.current) return;
+          const aTracks: MediaTrackOption[] = (hls.audioTracks || []).map((t, idx) => ({
+            id: typeof t.id === 'number' ? t.id : idx,
+            label: t.name || t.lang || `Audio ${idx + 1}`,
+            lang: t.lang,
+          }));
+          const sTracks: MediaTrackOption[] = (hls.subtitleTracks || []).map((t, idx) => ({
+            id: typeof t.id === 'number' ? t.id : idx,
+            label: t.name || t.lang || `Subtítulo ${idx + 1}`,
+            lang: t.lang,
+          }));
+          onTracksUpdateRef.current(aTracks, sTracks);
+        };
+
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           if (cancelled) return;
           clearTimers();
+          emitHlsTracks();
           tryAutoPlay();
         });
+        hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, emitHlsTracks);
+        hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, emitHlsTracks);
 
         hls.on(Hls.Events.ERROR, (_event, data) => {
           if (cancelled || !data.fatal) return;
@@ -460,6 +494,29 @@ export const HlsVideo: React.FC<HlsVideoProps> = ({
     }
   }, [playbackRate, ref]);
 
+  useEffect(() => {
+    const hls = hlsInstanceRef.current;
+    if (hls && typeof selectedAudioTrackId === 'number' && selectedAudioTrackId >= 0) {
+      try {
+        hls.audioTrack = selectedAudioTrackId;
+      } catch {
+        // ignore unsupported track switch
+      }
+    }
+  }, [selectedAudioTrackId]);
+
+  useEffect(() => {
+    const hls = hlsInstanceRef.current;
+    if (hls && typeof selectedSubtitleTrackId === 'number') {
+      try {
+        hls.subtitleTrack = selectedSubtitleTrackId;
+        hls.subtitleDisplay = selectedSubtitleTrackId >= 0;
+      } catch {
+        // ignore unsupported subtitle switch
+      }
+    }
+  }, [selectedSubtitleTrackId]);
+
   const objectClass =
     aspectMode === 'cover'
       ? 'object-cover'
@@ -483,33 +540,45 @@ export const HlsVideo: React.FC<HlsVideoProps> = ({
         <div
           onClick={(e) => e.stopPropagation()}
           data-testid="video-fallback-overlay"
-          className="absolute inset-0 bg-gradient-to-br from-[#121620] via-[#090B10] to-[#0d1522] flex flex-col items-center justify-center text-center p-6 z-10"
+          className="absolute inset-0 bg-gradient-to-br from-[#0B1120] via-[#060910] to-[#0B1324] flex flex-col items-center justify-center text-center p-6 z-10"
         >
-          <div className="text-xs font-mono text-sky-400 mb-1.5">
-            {codecWarning ? 'Códec o contenedor no compatible (HEVC / MKV / AC3 / EAC3)' : 'Señal en reconexión'}
+          <div className="text-xs font-mono text-[#0099FF] mb-1.5">
+            {codecWarning ? 'Códec avanzado (HEVC / MKV / AC3 / EAC3 / DTS)' : 'Señal en reconexión'}
           </div>
           <div className="text-sm font-semibold text-white max-w-md">
             {codecWarning
-              ? 'Este archivo requiere decodificación por hardware externa.'
-              : 'No se pudo conectar directamente con el stream desde este entorno.'}
+              ? 'Este stream utiliza un códec de vídeo o audio que requiere el motor universal.'
+              : 'No se pudo conectar directamente desde el visor rápido.'}
           </div>
           <p className="text-xs text-slate-400 mt-1.5 max-w-md">
-            {codecWarning
-              ? 'Ábrelo en VLC, MX Player o Nova Video Player para reproducirlo sin pérdida de audio ni vídeo.'
-              : 'Cambia de fuente en el selector inferior, ábrelo en un reproductor externo o revisa tu conexión.'}
+            {onLaunchNativePlayer
+              ? 'Ábrelo con el Reproductor Universal integrado (reproduce cualquier códec de audio y vídeo).'
+              : 'Ábrelo en VLC, MX Player o Nova Video Player para reproducirlo sin pérdida de audio ni vídeo.'}
           </p>
-          {onOpenExternalPlayer && (
-            <button
-              type="button"
-              data-focusable="true"
-              data-testid="fallback-external-player-btn"
-              onClick={onOpenExternalPlayer}
-              className="mt-4 inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white text-[#090B10] hover:bg-slate-200 text-xs font-semibold transition-colors cursor-pointer"
-            >
-              <ExternalLink className="w-4 h-4" />
-              <span>Abrir en reproductor externo (VLC / MX)</span>
-            </button>
-          )}
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+            {onLaunchNativePlayer && (
+              <button
+                type="button"
+                data-focusable="true"
+                onClick={onLaunchNativePlayer}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#0099FF] text-[#060910] hover:bg-[#38BDF8] text-xs font-bold transition-colors cursor-pointer"
+              >
+                <span>Abrir en Reproductor Universal</span>
+              </button>
+            )}
+            {onOpenExternalPlayer && (
+              <button
+                type="button"
+                data-focusable="true"
+                data-testid="fallback-external-player-btn"
+                onClick={onOpenExternalPlayer}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 text-white hover:bg-white/20 border border-white/15 text-xs font-semibold transition-colors cursor-pointer"
+              >
+                <ExternalLink className="w-4 h-4" />
+                <span>Reproductor externo (VLC / MX)</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>

@@ -109,12 +109,20 @@ jobs:
           test -f "$RELAY"
           grep -q '127.0.0.1' "$RELAY"
 
-          echo "Verifying MainActivity WebView mixed content and LocalIptvRelay wiring..."
+          echo "Verifying MainActivity WebView mixed content, LocalIptvRelay, and Universal NativePlayer wiring..."
           grep -rq 'MIXED_CONTENT_ALWAYS_ALLOW' android/app/src/main/java/
           grep -rq 'mediaPlaybackRequiresUserGesture\|setMediaPlaybackRequiresUserGesture' android/app/src/main/java/
           grep -rq '__OMNISTREAM_ANDROID_RELAY__' android/app/src/main/java/
+          grep -rq 'OmniNativePlayer' android/app/src/main/java/
 
-          echo "OK: Android HTTP cleartext, network_security_config.xml, LocalIptvRelay, and MainActivity verified."
+          echo "Verifying NativePlayerActivity (LibVLC Universal Codec Engine)..."
+          NATIVE_PLAYER="android/app/src/main/java/com/omnistream/app/NativePlayerActivity.java"
+          test -f "$NATIVE_PLAYER"
+          grep -q 'org.videolan.libvlc.LibVLC' "$NATIVE_PLAYER"
+          grep -q 'NativePlayerActivity' "$MANIFEST"
+          grep -q 'org.videolan.android:libvlc-all' android/app/build.gradle*
+
+          echo "OK: Android HTTP cleartext, LocalIptvRelay, MainActivity, and LibVLC Universal Player verified."
 
       - name: Build signed Release APK (or Debug APK if keystore secrets are not configured)
         id: build_apk

@@ -37,9 +37,13 @@ import type {
   StreamSource,
 } from '../types/media';
 import { formatClockTime, formatVideoSeconds } from '../utils/mediaParsers';
+import {
+  isNativeUniversalPlayerAvailable,
+  launchNativeUniversalPlayer,
+} from '../services/nativePlayerBridge';
 import { sanitizeExternalUrl } from '../utils/sanitizer';
 import { isUnencryptedHttpUrl } from '../utils/urlPolicy';
-import { HlsVideo, type StreamStats } from './HlsVideo';
+import { HlsVideo, type MediaTrackOption, type StreamStats } from './HlsVideo';
 import { ChannelLogo, SOURCE_TYPE_META } from './MediaArtwork';
 
 interface VideoPlayerModalProps {
@@ -87,8 +91,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const [duration, setDuration] = useState(0);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [aspectMode, setAspectMode] = useState<AspectRatioMode>('contain');
-  const [selectedAudio, setSelectedAudio] = useState('es');
-  const [selectedSubtitle, setSelectedSubtitle] = useState('off');
+  const [discoveredAudioTracks, setDiscoveredAudioTracks] = useState<MediaTrackOption[]>([]);
+  const [discoveredSubtitleTracks, setDiscoveredSubtitleTracks] = useState<MediaTrackOption[]>([]);
+  const [selectedAudioTrackId, setSelectedAudioTrackId] = useState<number>(0);
+  const [selectedSubtitleTrackId, setSelectedSubtitleTrackId] = useState<number>(-1);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [activePopover, setActivePopover] = useState<'none' | 'source' | 'audio' | 'subs' | 'speed'>('none');
   const [channelDrawerOpen, setChannelDrawerOpen] = useState(false);
@@ -170,6 +176,54 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       setExternalNotice('Usa la APK Android para lanzar VLC/MX/Nova directamente.');
     }
   }, [streamUrl, currentTitle, isNativeCapacitor]);
+
+  const nativeUniversalAvailable = isNativeUniversalPlayerAvailable();
+
+  const handleLaunchNativeUniversal = useCallback(() => {
+    if (!nativeUniversalAvailable || !streamUrl) return;
+    const primaryFavIds = new Set(state.favoriteChannelLists[0]?.channelIds || []);
+    const liveIdx =
+      isLive && session.channel ? liveChannels.findIndex((c) => c.id === session.channel!.id) : -1;
+    const launched = launchNativeUniversalPlayer({
+      url: streamUrl,
+      title: currentTitle,
+      subtitle: isLive
+        ? session.channel?.group || ''
+        : session.episode
+          ? `T${session.episode.seasonNumber} E${session.episode.episodeNumber} · ${session.episode.title}`
+          : activeSource?.quality || '',
+      channelId: session.channel?.id,
+      channelNumber: session.channel?.number,
+      isLive,
+      isFavorite: session.channel ? primaryFavIds.has(session.channel.id) : false,
+      startTimeSec: isLive ? 0 : Math.floor(currentTime),
+      currentIndex: liveIdx,
+      channels: isLive
+        ? liveChannels.slice(0, 600).map((ch) => ({
+            id: ch.id,
+            number: ch.effectiveNumber,
+            name: ch.effectiveName,
+            group: ch.effectiveGroup,
+            url: ch.streamUrl,
+            isFavorite: primaryFavIds.has(ch.id),
+          }))
+        : undefined,
+    });
+    if (launched) {
+      setExternalNotice('Abriendo Reproductor Universal (todos los códecs)...');
+    }
+  }, [
+    nativeUniversalAvailable,
+    streamUrl,
+    state.favoriteChannelLists,
+    isLive,
+    session.channel,
+    session.episode,
+    liveChannels,
+    currentTitle,
+    activeSource?.quality,
+    currentTime,
+  ]);
 
   useEffect(() => {
     if (!externalNotice) return;
@@ -520,15 +574,23 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const aspectLabel = aspectMode === 'contain' ? 'Ajustar' : aspectMode === 'cover' ? 'Rellenar' : '16:9';
   const remainingSec = Math.max(0, duration - currentTime);
 
-  const audioTracks = activeSource?.audioTracks || [
-    { lang: 'es', label: 'Español (5.1)' },
-    { lang: 'en', label: 'Original (EN)' },
-  ];
-  const subtitleTracks = activeSource?.subtitles || [
-    { lang: 'off', label: 'Desactivados' },
-    { lang: 'es', label: 'Español' },
-    { lang: 'en', label: 'Inglés' },
-  ];
+  const audioTracks: MediaTrackOption[] = useMemo(() => {
+    if (discoveredAudioTracks.length > 0) return discoveredAudioTracks;
+    return (activeSource?.audioTracks || [{ lang: 'es', label: 'Audio principal' }]).map((t, idx) => ({
+      id: idx,
+      label: t.label,
+      lang: t.lang,
+    }));
+  }, [discoveredAudioTracks, activeSource?.audioTracks]);
+
+  const subtitleTracks: MediaTrackOption[] = useMemo(() => {
+    const base: MediaTrackOption[] = [{ id: -1, label: 'Desactivados', lang: 'off' }];
+    if (discoveredSubtitleTracks.length > 0) return [...base, ...discoveredSubtitleTracks];
+    const fromSource = (activeSource?.subtitles || [])
+      .filter((s) => s.lang !== 'off')
+      .map((s, idx) => ({ id: idx, label: s.label, lang: s.lang }));
+    return [...base, ...fromSource];
+  }, [discoveredSubtitleTracks, activeSource?.subtitles]);
 
   const showSkipIntro =
     !isLive &&
@@ -559,11 +621,18 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           startTimeSec={initialStartSec}
           playbackRate={playbackRate}
           aspectMode={aspectMode}
+          selectedAudioTrackId={selectedAudioTrackId}
+          selectedSubtitleTrackId={selectedSubtitleTrackId}
           poster={session.mediaItem?.backdrop || session.mediaItem?.poster}
           onTimeUpdate={handleTimeUpdate}
           onStatsUpdate={setStats}
+          onTracksUpdate={(aTracks, sTracks) => {
+            setDiscoveredAudioTracks(aTracks);
+            setDiscoveredSubtitleTracks(sTracks);
+          }}
           onFatalError={handleStreamFatalError}
           onOpenExternalPlayer={handleOpenExternalPlayer}
+          onLaunchNativePlayer={nativeUniversalAvailable ? handleLaunchNativeUniversal : undefined}
           onEnded={() => {
             persistCurrentVodProgress();
             if (nextEpisode) handlePlayNextEpisode();
@@ -597,17 +666,6 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       {(failoverNotice || externalNotice) && (
         <div className="pointer-events-none absolute top-20 right-6 z-30 max-w-sm rounded-xl bg-[#121620]/95 backdrop-blur-xl border border-sky-400/35 px-4 py-2.5 text-xs text-sky-100 shadow-2xl">
           {externalNotice || failoverNotice}
-        </div>
-      )}
-
-      {/* Simulated subtitle preview when user activates subtitles */}
-      {!isLive && selectedSubtitle !== 'off' && (
-        <div className="pointer-events-none absolute bottom-24 inset-x-0 flex justify-center z-20 px-6">
-          <div className="bg-black/75 text-white text-sm sm:text-base px-4 py-1.5 rounded-lg font-medium">
-            {selectedSubtitle === 'es'
-              ? 'Subtítulos en Español activados'
-              : 'English subtitles enabled'}
-          </div>
         </div>
       )}
 
@@ -999,8 +1057,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               </div>
             )}
 
-            {/* Audio Track Selector */}
-            {!isLive && (
+            {/* Audio Track Selector (Live & VOD) */}
+            {audioTracks.length > 0 && (
               <div className="relative">
                 <button
                   type="button"
@@ -1015,14 +1073,14 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                     <div className="px-2 py-1 text-[11px] font-semibold text-slate-400">Pista de audio</div>
                     {audioTracks.map((tr) => (
                       <button
-                        key={tr.lang}
+                        key={tr.id}
                         type="button"
                         onClick={() => {
-                          setSelectedAudio(tr.lang);
+                          setSelectedAudioTrackId(tr.id);
                           setActivePopover('none');
                         }}
                         className={`w-full text-left px-2.5 py-2 rounded-lg text-xs cursor-pointer ${
-                          selectedAudio === tr.lang ? 'bg-white text-[#090B10] font-semibold' : 'text-slate-200 hover:bg-white/10'
+                          selectedAudioTrackId === tr.id ? 'bg-white text-[#090B10] font-semibold' : 'text-slate-200 hover:bg-white/10'
                         }`}
                       >
                         {tr.label}
@@ -1033,8 +1091,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               </div>
             )}
 
-            {/* Subtitle Track Selector */}
-            {!isLive && (
+            {/* Subtitle Track Selector (Live & VOD) */}
+            {subtitleTracks.length > 1 && (
               <div className="relative">
                 <button
                   type="button"
@@ -1049,14 +1107,14 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                     <div className="px-2 py-1 text-[11px] font-semibold text-slate-400">Subtítulos</div>
                     {subtitleTracks.map((sub) => (
                       <button
-                        key={sub.lang}
+                        key={sub.id}
                         type="button"
                         onClick={() => {
-                          setSelectedSubtitle(sub.lang);
+                          setSelectedSubtitleTrackId(sub.id);
                           setActivePopover('none');
                         }}
                         className={`w-full text-left px-2.5 py-2 rounded-lg text-xs cursor-pointer ${
-                          selectedSubtitle === sub.lang ? 'bg-white text-[#090B10] font-semibold' : 'text-slate-200 hover:bg-white/10'
+                          selectedSubtitleTrackId === sub.id ? 'bg-white text-[#090B10] font-semibold' : 'text-slate-200 hover:bg-white/10'
                         }`}
                       >
                         {sub.label}

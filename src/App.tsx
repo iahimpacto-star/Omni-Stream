@@ -19,6 +19,11 @@ import { VideoPlayerModal } from './components/VideoPlayerModal';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { MediaStoreProvider, useMediaStore } from './context/MediaStore';
 import { PlatformProvider, usePlatform } from './context/PlatformContext';
+import {
+  isNativeUniversalPlayerAvailable,
+  launchNativeUniversalPlayer,
+  subscribeNativePlayerEvents,
+} from './services/nativePlayerBridge';
 import { isPinEnabled } from './services/pinLockService';
 import type { Episode, LiveChannel, MediaItem, NavTab, PlaybackSession, StreamSource } from './types/media';
 
@@ -59,7 +64,18 @@ const OmniStreamShell: React.FC = () => {
     pullCloudVault,
   } = useAuth();
   const { isTv, isMobile, registerBackHandler } = usePlatform();
-  const { recordChannelWatch, getSmartOrderedSources, applyRemoteVault } = useMediaStore();
+  const {
+    state,
+    activeProfile,
+    liveChannels,
+    epgByChannel,
+    recordChannelWatch,
+    toggleFavoriteChannel,
+    saveProgress,
+    getSmartOrderedSources,
+    applyRemoteVault,
+  } = useMediaStore();
+  const activeNativeVodRef = useRef<{ mediaId: string; episodeId?: string; sourceId: string } | null>(null);
 
   const [showAppShell, setShowAppShell] = useState<boolean>(() => shouldOpenWebAppDirectly());
   const [activeTab, setActiveTab] = useState<NavTab>(() => (Capacitor.isNativePlatform() ? 'live' : 'home'));
@@ -127,6 +143,47 @@ const OmniStreamShell: React.FC = () => {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
+
+  // Sync events fired from Android Native Universal Codec Player (LibVLC) back to React state
+  useEffect(() => {
+    return subscribeNativePlayerEvents({
+      onChannelChange: ({ channelId }) => {
+        recordChannelWatch(channelId);
+        setLiveInitialChannelId(channelId);
+      },
+      onFavoriteToggle: ({ channelId }) => {
+        const primaryFavId = state.favoriteChannelLists[0]?.id;
+        toggleFavoriteChannel(channelId, primaryFavId);
+      },
+      onProgress: ({ currentTimeSec, durationSec }) => {
+        const vod = activeNativeVodRef.current;
+        if (vod && durationSec > 0 && currentTimeSec > 0) {
+          saveProgress({
+            mediaId: vod.mediaId,
+            episodeId: vod.episodeId,
+            sourceId: vod.sourceId,
+            currentTimeSec,
+            durationSec,
+            updatedAt: Date.now(),
+          });
+        }
+      },
+      onClosed: ({ currentTimeSec, durationSec }) => {
+        const vod = activeNativeVodRef.current;
+        if (vod && durationSec && durationSec > 0 && currentTimeSec && currentTimeSec > 0) {
+          saveProgress({
+            mediaId: vod.mediaId,
+            episodeId: vod.episodeId,
+            sourceId: vod.sourceId,
+            currentTimeSec,
+            durationSec,
+            updatedAt: Date.now(),
+          });
+        }
+        activeNativeVodRef.current = null;
+      },
+    });
+  }, [recordChannelWatch, toggleFavoriteChannel, saveProgress, state.favoriteChannelLists]);
 
   // Tiered Android hardware Back button handler (Player > Modals > Non-home tab > Double-press Exit)
   useEffect(() => {
@@ -214,6 +271,33 @@ const OmniStreamShell: React.FC = () => {
       return;
     }
     setDetailItem(null);
+
+    if (isNativeUniversalPlayerAvailable()) {
+      const existingProg = activeProfile.progress[item.id];
+      const resumeSec =
+        existingProg &&
+        !existingProg.completed &&
+        (!targetEpisode || !existingProg.episodeId || existingProg.episodeId === targetEpisode.id) &&
+        existingProg.currentTimeSec > 10
+          ? Math.floor(existingProg.currentTimeSec)
+          : 0;
+      activeNativeVodRef.current = {
+        mediaId: item.id,
+        episodeId: targetEpisode?.id,
+        sourceId: candidateSource.sourceId,
+      };
+      const launched = launchNativeUniversalPlayer({
+        url: candidateSource.url,
+        title: item.title,
+        subtitle: targetEpisode
+          ? `T${targetEpisode.seasonNumber} E${targetEpisode.episodeNumber} · ${targetEpisode.title}`
+          : `${candidateSource.serverName} · ${candidateSource.quality}`,
+        isLive: false,
+        startTimeSec: resumeSec,
+      });
+      if (launched) return;
+    }
+
     setPlaybackSession({
       mode: 'vod',
       mediaItem: item,
@@ -224,6 +308,43 @@ const OmniStreamShell: React.FC = () => {
 
   const handlePlayChannel = (channel: LiveChannel) => {
     recordChannelWatch(channel.id);
+
+    if (isNativeUniversalPlayerAvailable()) {
+      const primaryFavIds = new Set(state.favoriteChannelLists[0]?.channelIds || []);
+      const now = Date.now();
+      const idx = liveChannels.findIndex((c) => c.id === channel.id);
+      const windowStart = Math.max(0, idx - 250);
+      const windowChannels = liveChannels.slice(windowStart, windowStart + 500);
+      const localIdx = windowChannels.findIndex((c) => c.id === channel.id);
+
+      const getNowTitle = (ch: LiveChannel): string => {
+        const list = epgByChannel.get(ch.epgId || '') || epgByChannel.get(ch.id) || [];
+        const current = list.find((p) => p.startTime <= now && p.endTime > now);
+        return current ? current.title : ch.group;
+      };
+
+      const launched = launchNativeUniversalPlayer({
+        url: channel.streamUrl,
+        title: channel.name,
+        subtitle: getNowTitle(channel),
+        channelId: channel.id,
+        channelNumber: channel.number,
+        isLive: true,
+        isFavorite: primaryFavIds.has(channel.id),
+        currentIndex: localIdx >= 0 ? localIdx : 0,
+        channels: windowChannels.map((ch) => ({
+          id: ch.id,
+          number: ch.effectiveNumber,
+          name: ch.effectiveName,
+          group: ch.effectiveGroup,
+          url: ch.streamUrl,
+          subtitle: getNowTitle(ch),
+          isFavorite: primaryFavIds.has(ch.id),
+        })),
+      });
+      if (launched) return;
+    }
+
     setPlaybackSession({
       mode: 'live',
       channel,

@@ -338,9 +338,12 @@ interface MediaStoreValue {
   setGroupOrder: (order: string[]) => void;
   updateChannelCustomization: (channelId: string, patch: Partial<ChannelCustomization>) => void;
   updateGroupCustomization: (groupKey: string, patch: Partial<GroupCustomization>) => void;
+  batchUpdateGroupVisibility: (updates: Record<string, boolean>) => void;
+  batchUpdateChannelVisibility: (updates: Record<string, boolean>) => void;
   recordChannelWatch: (channelId: string) => void;
   toggleFavoriteChannel: (channelId: string, listId?: string) => void;
   createFavoriteList: (name: string) => void;
+  renameFavoriteList: (listId: string, name: string) => void;
   deleteFavoriteList: (listId: string) => void;
   // Backup & E2EE Cloud Merge
   exportConfigJson: () => string;
@@ -1079,6 +1082,13 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           firstImportedChannelId &&
           (!prev.lastChannelId || prev.lastChannelId.startsWith('ch-'));
 
+        const cleanedFavoriteLists = isRealIptvImport
+          ? prev.favoriteChannelLists.map((list) => ({
+              ...list,
+              channelIds: list.channelIds.filter((id) => !id.startsWith('ch-')),
+            }))
+          : prev.favoriteChannelLists;
+
         return {
           ...prev,
           settings: isRealIptvImport
@@ -1088,6 +1098,7 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           channelOrder: prev.channelOrder.length <= 500 ? prev.channelOrder : [],
           groupOrder: prev.groupOrder.length <= 300 ? prev.groupOrder : [],
           groupCustomizations: nextGroupCustomizations,
+          favoriteChannelLists: cleanedFavoriteLists,
           sources: prev.sources.map((s) => {
             if (s.id === sourceId) {
               return {
@@ -1233,7 +1244,8 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const setChannelOrder = useCallback((order: string[]) => {
     setPrefs((prev) => ({
       ...prev,
-      channelOrder: order,
+      // Guard against dumping thousands of IPTV channel IDs into localStorage
+      channelOrder: order.slice(0, 500),
       settings: { ...prev.settings, channelSortMode: 'default' },
     }));
   }, []);
@@ -1241,29 +1253,78 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const setGroupOrder = useCallback((order: string[]) => {
     setPrefs((prev) => ({
       ...prev,
-      groupOrder: order,
+      groupOrder: order.slice(0, 300),
       settings: { ...prev.settings, groupSortMode: 'default' },
     }));
   }, []);
 
   const updateChannelCustomization = useCallback((channelId: string, patch: Partial<ChannelCustomization>) => {
-    setPrefs((prev) => ({
-      ...prev,
-      channelCustomizations: {
-        ...prev.channelCustomizations,
-        [channelId]: { ...(prev.channelCustomizations[channelId] || {}), ...patch },
-      },
-    }));
+    setPrefs((prev) => {
+      const merged = { ...(prev.channelCustomizations[channelId] || {}), ...patch };
+      const nextMap = { ...prev.channelCustomizations };
+      const isMeaningful =
+        merged.hidden === true ||
+        (typeof merged.customName === 'string' && merged.customName.trim().length > 0) ||
+        typeof merged.customNumber === 'number' ||
+        (typeof merged.customGroup === 'string' && merged.customGroup.trim().length > 0) ||
+        (typeof merged.watchCount === 'number' && merged.watchCount > 0);
+      if (isMeaningful) {
+        nextMap[channelId] = merged;
+      } else {
+        delete nextMap[channelId];
+      }
+      return {
+        ...prev,
+        channelCustomizations: nextMap,
+      };
+    });
   }, []);
 
   const updateGroupCustomization = useCallback((groupKey: string, patch: Partial<GroupCustomization>) => {
     setPrefs((prev) => ({
       ...prev,
-      groupCustomizations: {
+      groupCustomizations: compactGroupCustomizations({
         ...prev.groupCustomizations,
         [groupKey]: { ...(prev.groupCustomizations[groupKey] || {}), ...patch },
-      },
+      }),
     }));
+  }, []);
+
+  const batchUpdateGroupVisibility = useCallback((updates: Record<string, boolean>) => {
+    setPrefs((prev) => {
+      const next = { ...prev.groupCustomizations };
+      for (const [groupKey, hidden] of Object.entries(updates)) {
+        next[groupKey] = { ...(next[groupKey] || {}), hidden };
+      }
+      return {
+        ...prev,
+        groupCustomizations: compactGroupCustomizations(next),
+      };
+    });
+  }, []);
+
+  const batchUpdateChannelVisibility = useCallback((updates: Record<string, boolean>) => {
+    setPrefs((prev) => {
+      const next = { ...prev.channelCustomizations };
+      for (const [channelId, hidden] of Object.entries(updates)) {
+        const merged = { ...(next[channelId] || {}), hidden };
+        const isMeaningful =
+          merged.hidden === true ||
+          (typeof merged.customName === 'string' && merged.customName.trim().length > 0) ||
+          typeof merged.customNumber === 'number' ||
+          (typeof merged.customGroup === 'string' && merged.customGroup.trim().length > 0) ||
+          (typeof merged.watchCount === 'number' && merged.watchCount > 0);
+        if (isMeaningful) {
+          next[channelId] = merged;
+        } else {
+          delete next[channelId];
+        }
+      }
+      return {
+        ...prev,
+        channelCustomizations: next,
+      };
+    });
   }, []);
 
   const recordChannelWatch = useCallback((channelId: string) => {
@@ -1313,6 +1374,17 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         ...prev.favoriteChannelLists,
         { id: `fav-${Date.now()}`, name: clean, channelIds: [] },
       ],
+    }));
+  }, []);
+
+  const renameFavoriteList = useCallback((listId: string, name: string) => {
+    const clean = name.trim();
+    if (!clean) return;
+    setPrefs((prev) => ({
+      ...prev,
+      favoriteChannelLists: prev.favoriteChannelLists.map((l) =>
+        l.id === listId ? { ...l, name: clean } : l
+      ),
     }));
   }, []);
 
@@ -1461,9 +1533,12 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     setGroupOrder,
     updateChannelCustomization,
     updateGroupCustomization,
+    batchUpdateGroupVisibility,
+    batchUpdateChannelVisibility,
     recordChannelWatch,
     toggleFavoriteChannel,
     createFavoriteList,
+    renameFavoriteList,
     deleteFavoriteList,
     exportConfigJson,
     exportSafeLayoutJson,

@@ -315,7 +315,7 @@ test('detectIptvGroupsSummary classifies groups and infers region from group or 
   assert.equal(summary[0].regionTag, 'ES');
   assert.equal(summary[0].channelCount, 2);
   assert.equal(summary[1].name, 'Deportes Mundial');
-  assert.equal(summary[1].regionTag, 'EN / UK');
+  assert.equal(summary[1].regionTag, 'UK');
 });
 
 test('computeVirtualRange windows massive lists into minimal rendered slices', () => {
