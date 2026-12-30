@@ -180,7 +180,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const { state, activeProfile, movies, series, discoverLoading, enrichMediaItem } = useMediaStore();
   const baseItems = kind === 'movie' ? movies : series;
 
-  const [availabilityScope, setAvailabilityScope] = useState<'all' | 'mine'>('all');
+  const [availabilityScope, setAvailabilityScope] = useState<'all' | 'mine'>(() =>
+    baseItems.some((item) => item.sources.length > 0) ? 'mine' : 'all'
+  );
+  const userToggledScopeRef = useRef(false);
   const [sourceType, setSourceType] = useState<'all' | SourceType>('all');
   const [genre, setGenre] = useState<string>('all');
   const [year, setYear] = useState<string>('all');
@@ -188,7 +191,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [status, setStatus] = useState<'all' | 'unwatched' | 'watched' | 'in_progress'>('all');
   const [collectionId, setCollectionId] = useState<string>('all');
   const [search, setSearch] = useState('');
-  const [sortBy, setSortBy] = useState<LibrarySortBy>('popularity');
+  const [sortBy, setSortBy] = useState<LibrarySortBy>('added');
   const [viewMode, setViewMode] = useState<LibraryViewMode>('grid');
   const [gridDensity, setGridDensity] = useState<GridDensity>('md');
   const [gridWidth, setGridWidth] = useState<number>(() =>
@@ -209,17 +212,59 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     return () => ro.disconnect();
   }, []);
 
+  // Reset genre/year/search when switching between Movies and Series tabs
+  useEffect(() => {
+    setGenre('all');
+    setYear('all');
+    setSearch('');
+  }, [kind]);
+
+  const availableInMineCount = useMemo(
+    () => baseItems.filter((item) => item.sources.length > 0).length,
+    [baseItems]
+  );
+
+  const sourceTabCounts = useMemo(() => {
+    const counts: Record<'all' | SourceType, number> = {
+      all: baseItems.length,
+      plex: 0,
+      stremio: 0,
+      iptv: 0,
+      catalog: 0,
+    };
+    for (const item of baseItems) {
+      let hasPlex = false;
+      let hasStremio = false;
+      let hasIptv = false;
+      let hasCatalog = false;
+      for (const s of item.sources) {
+        if (s.sourceType === 'plex') hasPlex = true;
+        else if (s.sourceType === 'stremio') hasStremio = true;
+        else if (s.sourceType === 'iptv') hasIptv = true;
+        else if (s.sourceType === 'catalog') hasCatalog = true;
+      }
+      if (hasPlex) counts.plex++;
+      if (hasStremio) counts.stremio++;
+      if (hasIptv) counts.iptv++;
+      if (hasCatalog) counts.catalog++;
+    }
+    return counts;
+  }, [baseItems]);
+
+  // Automatically surface the user's imported IPTV / Plex VOD as soon as IndexedDB finishes loading,
+  // unless the user explicitly clicked "Todo el catálogo real".
+  useEffect(() => {
+    if (!userToggledScopeRef.current && availableInMineCount > 0 && availabilityScope !== 'mine') {
+      setAvailabilityScope('mine');
+    }
+  }, [availableInMineCount, availabilityScope]);
+
   const scopedItems = useMemo(() => {
     if (availabilityScope === 'mine') {
       return baseItems.filter((item) => item.sources.length > 0);
     }
     return baseItems;
   }, [baseItems, availabilityScope]);
-
-  const availableInMineCount = useMemo(
-    () => baseItems.filter((item) => item.sources.length > 0).length,
-    [baseItems]
-  );
 
   const availableGenres = useMemo(
     () => Array.from(new Set(scopedItems.flatMap((m) => m.genres))).sort((a, b) => a.localeCompare(b, 'es')),
@@ -285,6 +330,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     search.trim().length > 0;
 
   const resetFilters = () => {
+    userToggledScopeRef.current = true;
     setAvailabilityScope('all');
     setSourceType('all');
     setGenre('all');
@@ -350,25 +396,32 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           >
             <button
               type="button"
-              onClick={() => setAvailabilityScope('all')}
+              onClick={() => {
+                userToggledScopeRef.current = true;
+                setAvailabilityScope('all');
+                setSourceType('all');
+              }}
               className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                 availabilityScope === 'all'
                   ? 'bg-white text-[#090B10]'
                   : 'text-slate-300 hover:text-white'
               }`}
             >
-              Todo el catálogo real ({baseItems.length})
+              Todo el catálogo ({baseItems.length.toLocaleString('es-ES')})
             </button>
             <button
               type="button"
-              onClick={() => setAvailabilityScope('mine')}
+              onClick={() => {
+                userToggledScopeRef.current = true;
+                setAvailabilityScope('mine');
+              }}
               className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                 availabilityScope === 'mine'
                   ? 'bg-white text-[#090B10]'
                   : 'text-slate-300 hover:text-white'
               }`}
             >
-              Solo disponibles en mis fuentes ({availableInMineCount})
+              Mis fuentes / IPTV ({availableInMineCount.toLocaleString('es-ES')})
             </button>
           </div>
 
@@ -389,11 +442,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar bg-[#121620] p-1 rounded-xl border border-white/[0.08] w-fit max-w-full">
             {SOURCE_TABS.map((tab) => {
               const active = sourceType === tab.id;
+              const tabCount = tab.id === 'all' ? scopedItems.length : sourceTabCounts[tab.id];
               return (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => {
+                    userToggledScopeRef.current = true;
                     setSourceType(tab.id);
                     if (tab.id !== 'all') setAvailabilityScope('mine');
                   }}
@@ -402,6 +457,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   }`}
                 >
                   {tab.label}
+                  {tabCount > 0 && (
+                    <span className={`ml-1.5 font-mono text-[10px] ${active ? 'text-[#090B10]/70' : 'text-slate-400'}`}>
+                      ({tabCount.toLocaleString('es-ES')})
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -734,11 +794,24 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         {bestSrc ? (
                           <button
                             type="button"
-                            onClick={() => onPlayMedia(item, bestSrc)}
+                            onClick={() => {
+                              if (
+                                item.kind === 'series' &&
+                                bestSrc.url.startsWith('xtream-series://')
+                              ) {
+                                onSelectMedia(item);
+                              } else {
+                                onPlayMedia(item, bestSrc);
+                              }
+                            }}
                             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-white text-[#090B10] text-xs font-semibold hover:bg-slate-200 transition-colors cursor-pointer"
                           >
                             <Play className="w-3.5 h-3.5 fill-current" />
-                            <span>Reproducir</span>
+                            <span>
+                              {item.kind === 'series' && bestSrc.url.startsWith('xtream-series://')
+                                ? 'Ver episodios'
+                                : 'Reproducir'}
+                            </span>
                           </button>
                         ) : null}
                         <button

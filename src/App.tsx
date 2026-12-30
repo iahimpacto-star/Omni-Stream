@@ -208,8 +208,8 @@ const OmniStreamShell: React.FC = () => {
   const handlePlayMedia = (item: MediaItem, source?: StreamSource, episode?: Episode) => {
     const targetEpisode = episode || (item.kind === 'series' ? item.episodes?.[0] : undefined);
     const ranked = getSmartOrderedSources(targetEpisode?.sources?.length ? targetEpisode.sources : item.sources);
-    const targetSource = source || ranked[0];
-    if (!targetSource) {
+    const candidateSource = source || ranked[0];
+    if (!candidateSource || candidateSource.url.startsWith('xtream-series://')) {
       setDetailItem(item);
       return;
     }
@@ -218,7 +218,7 @@ const OmniStreamShell: React.FC = () => {
       mode: 'vod',
       mediaItem: item,
       episode: targetEpisode,
-      streamSource: targetSource,
+      streamSource: candidateSource,
     });
   };
 

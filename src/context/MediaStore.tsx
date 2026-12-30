@@ -158,6 +158,19 @@ function createDefaultPrefs(): LightweightPrefsState {
   };
 }
 
+function compactGroupCustomizations(
+  customs: Record<string, GroupCustomization> | undefined
+): Record<string, GroupCustomization> {
+  if (!customs || typeof customs !== 'object') return {};
+  const out: Record<string, GroupCustomization> = {};
+  for (const [k, v] of Object.entries(customs)) {
+    if (v && (v.hidden === true || (typeof v.customName === 'string' && v.customName.trim().length > 0))) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
 function loadInitialPrefs(): { prefs: LightweightPrefsState; legacyCatalog?: CatalogDbPayload } {
   try {
     const rawV3 = localStorage.getItem(PREFS_STORAGE_KEY);
@@ -168,6 +181,16 @@ function loadInitialPrefs(): { prefs: LightweightPrefsState; legacyCatalog?: Cat
           prefs: {
             ...createDefaultPrefs(),
             ...parsed,
+            // Recover cleanly if a previous version stuffed thousands of channel IDs into localStorage
+            channelOrder:
+              Array.isArray(parsed.channelOrder) && parsed.channelOrder.length <= 500
+                ? parsed.channelOrder
+                : [],
+            groupOrder:
+              Array.isArray(parsed.groupOrder) && parsed.groupOrder.length <= 300
+                ? parsed.groupOrder
+                : [],
+            groupCustomizations: compactGroupCustomizations(parsed.groupCustomizations),
             settings: { ...DEFAULT_SETTINGS, ...parsed.settings },
           },
         };
@@ -501,12 +524,23 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   // Active user-imported media (Plex, IPTV VOD, Catálogo Propio, etc.)
   const activeUserCustomMedia = useMemo(() => {
-    const filtered = catalog.customMedia
-      .map((item) => ({
-        ...item,
-        sources: item.sources.filter((s) => enabledSourceIds.has(s.sourceId) || s.sourceId === 'direct-manual'),
-      }))
-      .filter((item) => item.sources.length > 0);
+    const filtered: MediaItem[] = [];
+    const seenSourceIds = new Set<string>();
+    for (const item of catalog.customMedia) {
+      const activeSources = item.sources.filter(
+        (s) => enabledSourceIds.has(s.sourceId) || s.sourceId === 'direct-manual'
+      );
+      if (activeSources.length === 0) continue;
+      for (const s of activeSources) seenSourceIds.add(s.sourceId);
+      filtered.push(
+        activeSources.length === item.sources.length ? item : { ...item, sources: activeSources }
+      );
+    }
+    // Fast-path: when all VOD items come from a single source (e.g. 20,000 IPTV movies & series),
+    // skip expensive cross-source NFD regex fusion to keep Android mobile 60fps instant.
+    if (seenSourceIds.size <= 1 || filtered.length > 3000) {
+      return filtered;
+    }
     return fuseMediaItems(filtered);
   }, [catalog.customMedia, enabledSourceIds]);
 
@@ -594,17 +628,28 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     // Include user-owned Plex/IPTV/Catalog items that didn't already match a real discover title
     const unmatchedUser: MediaItem[] = [];
     for (const userItem of activeUserCustomMedia) {
-      const alreadyMatched = userItem.sources.every((s) => matchedUrls.has(`${s.sourceId}::${s.url}`));
+      const alreadyMatched =
+        matchedUrls.size > 0 && userItem.sources.every((s) => matchedUrls.has(`${s.sourceId}::${s.url}`));
       if (alreadyMatched) continue;
       if (activeProfile.isKids && !userItem.isKidsFriendly) continue;
-      unmatchedUser.push({
-        ...userItem,
-        sources: rankSourcesQualityFirst(userItem.sources, prefs.settings.sourcePriority),
-        episodes: userItem.episodes?.map((ep) => ({
-          ...ep,
-          sources: rankSourcesQualityFirst(ep.sources, prefs.settings.sourcePriority),
-        })),
-      });
+      if (userItem.sources.length <= 1 && !userItem.episodes?.length) {
+        unmatchedUser.push(userItem);
+      } else {
+        unmatchedUser.push({
+          ...userItem,
+          sources:
+            userItem.sources.length > 1
+              ? rankSourcesQualityFirst(userItem.sources, prefs.settings.sourcePriority)
+              : userItem.sources,
+          episodes: userItem.episodes?.map((ep) => ({
+            ...ep,
+            sources:
+              ep.sources.length > 1
+                ? rankSourcesQualityFirst(ep.sources, prefs.settings.sourcePriority)
+                : ep.sources,
+          })),
+        });
+      }
     }
 
     return [...discoverMatched, ...extraSession, ...unmatchedUser];
@@ -1005,15 +1050,10 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
 
       setPrefs((prev) => {
-        const newChannelIds = (payload.channels || []).map((c) => c.id);
-        const existingOrderSet = new Set(prev.channelOrder);
-        const mergedOrder = [...prev.channelOrder, ...newChannelIds.filter((id) => !existingOrderSet.has(id))];
-
-        const newGroups = Array.from(new Set((payload.channels || []).map((c) => c.group)));
-        const existingGroupSet = new Set(prev.groupOrder);
-        const mergedGroupOrder = [...prev.groupOrder, ...newGroups.filter((g) => !existingGroupSet.has(g))];
-
-        const nextGroupCustomizations = { ...prev.groupCustomizations };
+        // CRITICAL: Never push thousands of bulk imported channel IDs or redundant default
+        // group entries into localStorage prefs (Android WebView has a strict ~5 MB quota).
+        // `resolveLiveChannels` preserves natural channel numbers & groups automatically!
+        const nextGroupCustomizations = compactGroupCustomizations(prev.groupCustomizations);
         if (payload.hiddenGroups) {
           for (const g of payload.hiddenGroups) {
             nextGroupCustomizations[g] = { ...(nextGroupCustomizations[g] || {}), hidden: true };
@@ -1021,30 +1061,52 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         }
         if (payload.visibleGroups) {
           for (const g of payload.visibleGroups) {
-            nextGroupCustomizations[g] = { ...(nextGroupCustomizations[g] || {}), hidden: false };
+            if (nextGroupCustomizations[g]?.hidden) {
+              if (nextGroupCustomizations[g]?.customName) {
+                nextGroupCustomizations[g] = { customName: nextGroupCustomizations[g].customName };
+              } else {
+                delete nextGroupCustomizations[g];
+              }
+            }
           }
         }
 
+        const isRealIptvImport =
+          !sourceId.startsWith('demo-') && Boolean(payload.channels && payload.channels.length > 0);
+        const firstImportedChannelId = payload.channels?.[0]?.id;
+        const shouldSwitchLastChannel =
+          isRealIptvImport &&
+          firstImportedChannelId &&
+          (!prev.lastChannelId || prev.lastChannelId.startsWith('ch-'));
+
         return {
           ...prev,
-          channelOrder: mergedOrder,
-          groupOrder: mergedGroupOrder,
+          settings: isRealIptvImport
+            ? { ...prev.settings, showDemoCatalog: false }
+            : prev.settings,
+          lastChannelId: shouldSwitchLastChannel ? firstImportedChannelId : prev.lastChannelId,
+          channelOrder: prev.channelOrder.length <= 500 ? prev.channelOrder : [],
+          groupOrder: prev.groupOrder.length <= 300 ? prev.groupOrder : [],
           groupCustomizations: nextGroupCustomizations,
-          sources: prev.sources.map((s) =>
-            s.id === sourceId
-              ? {
-                  ...s,
-                  lastSyncedAt: Date.now(),
-                  itemCount: (payload.media?.length || 0) + (payload.channels?.length || 0) || s.itemCount,
-                  status: payload.status || 'ok',
-                  statusMessage: payload.statusMessage || s.statusMessage,
-                  supportsStream:
-                    payload.supportsStream !== undefined ? payload.supportsStream : s.supportsStream,
-                  hasHttpStreams:
-                    payload.hasHttpStreams !== undefined ? payload.hasHttpStreams : s.hasHttpStreams,
-                }
-              : s
-          ),
+          sources: prev.sources.map((s) => {
+            if (s.id === sourceId) {
+              return {
+                ...s,
+                lastSyncedAt: Date.now(),
+                itemCount: (payload.media?.length || 0) + (payload.channels?.length || 0) || s.itemCount,
+                status: payload.status || 'ok',
+                statusMessage: payload.statusMessage || s.statusMessage,
+                supportsStream:
+                  payload.supportsStream !== undefined ? payload.supportsStream : s.supportsStream,
+                hasHttpStreams:
+                  payload.hasHttpStreams !== undefined ? payload.hasHttpStreams : s.hasHttpStreams,
+              };
+            }
+            if (isRealIptvImport && s.id.startsWith('demo-')) {
+              return { ...s, activeInGuide: false };
+            }
+            return s;
+          }),
         };
       });
     },

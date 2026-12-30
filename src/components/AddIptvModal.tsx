@@ -363,6 +363,13 @@ export const AddIptvModal: React.FC<AddIptvModalProps> = ({
 
     const readySource: SourceConfig = {
       ...candidateSource,
+      ...(res.resolvedXtream
+        ? {
+            xtreamServer: candidateSource.xtreamServer || res.resolvedXtream.server,
+            xtreamUser: candidateSource.xtreamUser || res.resolvedXtream.username,
+            xtreamPass: candidateSource.xtreamPass || res.resolvedXtream.password,
+          }
+        : {}),
       epgUrl: candidateSource.epgUrl || res.discoveredEpgUrl,
       itemCount: res.channels.length + res.media.length,
       hasHttpStreams: Boolean(res.httpStreamWarning && res.httpStreamWarning.totalHttpCount > 0),
@@ -723,7 +730,7 @@ export const AddIptvModal: React.FC<AddIptvModalProps> = ({
 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-[11px] text-slate-400">
-            Carga toda la lista (canales, grupos y VOD) y la abre directamente en TV en Directo.
+            Importa todos los canales, películas y series IPTV. La primera carga de listas grandes puede tardar 15–60 s.
           </p>
           <button
             type="submit"

@@ -402,7 +402,7 @@ public final class LocalIptvRelay {
 
     private void handleClient(Socket client) {
         try {
-            client.setSoTimeout(30000);
+            client.setSoTimeout(120000);
             client.setTcpNoDelay(true);
             InputStream rawIn = client.getInputStream();
             OutputStream out = client.getOutputStream();
@@ -463,7 +463,8 @@ public final class LocalIptvRelay {
                 return;
             }
 
-            if (!"/stream".equals(path)) {
+            boolean isRawMode = "/raw".equals(path);
+            if (!"/stream".equals(path) && !isRawMode) {
                 writeSimpleResponse(out, 404, "Not Found", "text/plain", "Not Found");
                 return;
             }
@@ -474,8 +475,8 @@ public final class LocalIptvRelay {
                 return;
             }
 
-            String rangeHeader = reqHeaders.get("range");
-            proxyStream(targetUrl, method, rangeHeader, out);
+            String rangeHeader = isRawMode ? null : reqHeaders.get("range");
+            proxyStream(targetUrl, method, rangeHeader, isRawMode, out);
         } catch (IOException ignored) {
             // Client closed connection (channel switch / pause)
         } finally {
@@ -483,8 +484,8 @@ public final class LocalIptvRelay {
         }
     }
 
-    private void proxyStream(String initialUrl, String method, String rangeHeader, OutputStream clientOut) throws IOException {
-        UpstreamResult upstream = openUpstreamWithFallback(initialUrl, method, rangeHeader);
+    private void proxyStream(String initialUrl, String method, String rangeHeader, boolean rawMode, OutputStream clientOut) throws IOException {
+        UpstreamResult upstream = openUpstreamWithFallback(initialUrl, method, rangeHeader, rawMode);
         if (upstream == null || upstream.conn == null) {
             writeSimpleResponse(clientOut, 502, "Bad Gateway", "application/json", "{\\"ok\\":false,\\"error\\":\\"Upstream unreachable\\"}");
             return;
@@ -495,11 +496,11 @@ public final class LocalIptvRelay {
             int status = upstream.status;
             String contentType = conn.getContentType();
             if (contentType == null || contentType.trim().isEmpty()) {
-                contentType = guessContentType(upstream.finalUrl);
+                contentType = rawMode ? "text/plain; charset=utf-8" : guessContentType(upstream.finalUrl);
             }
 
             if ("HEAD".equals(method)) {
-                writeStreamHeaders(clientOut, status, contentType, conn.getHeaderField("Content-Length"), conn.getHeaderField("Content-Range"));
+                writeStreamHeaders(clientOut, status, contentType, conn.getHeaderField("Content-Length"), conn.getHeaderField("Content-Range"), upstream.finalUrl);
                 clientOut.flush();
                 return;
             }
@@ -511,7 +512,28 @@ public final class LocalIptvRelay {
             }
             String contentEncoding = conn.getContentEncoding();
             boolean isGzip = contentEncoding != null && contentEncoding.toLowerCase(Locale.US).contains("gzip");
-            InputStream in = isGzip ? new GZIPInputStream(rawStream) : rawStream;
+            InputStream in = isGzip ? new GZIPInputStream(rawStream, 65536) : rawStream;
+
+            if (rawMode) {
+                BufferedInputStream bufferedRaw = new BufferedInputStream(in, 65536);
+                writeStreamHeaders(
+                    clientOut,
+                    status,
+                    contentType,
+                    isGzip ? null : conn.getHeaderField("Content-Length"),
+                    null,
+                    upstream.finalUrl
+                );
+                clientOut.flush();
+
+                byte[] buf = new byte[65536];
+                int n;
+                while (running && (n = bufferedRaw.read(buf)) != -1) {
+                    clientOut.write(buf, 0, n);
+                }
+                clientOut.flush();
+                return;
+            }
 
             BufferedInputStream bufferedIn = new BufferedInputStream(in, 16384);
             boolean likelyHls = isLikelyHls(upstream.finalUrl, contentType);
@@ -532,7 +554,7 @@ public final class LocalIptvRelay {
                 String manifest = readLimitedUtf8(bufferedIn, MAX_MANIFEST_BYTES);
                 String rewritten = rewriteHlsManifest(manifest, upstream.finalUrl);
                 byte[] payload = rewritten.getBytes(StandardCharsets.UTF_8);
-                writeStreamHeaders(clientOut, 200, "application/vnd.apple.mpegurl; charset=utf-8", String.valueOf(payload.length), null);
+                writeStreamHeaders(clientOut, 200, "application/vnd.apple.mpegurl; charset=utf-8", String.valueOf(payload.length), null, upstream.finalUrl);
                 clientOut.write(payload);
                 clientOut.flush();
                 return;
@@ -543,7 +565,8 @@ public final class LocalIptvRelay {
                 status,
                 contentType,
                 isGzip ? null : conn.getHeaderField("Content-Length"),
-                isGzip ? null : conn.getHeaderField("Content-Range")
+                isGzip ? null : conn.getHeaderField("Content-Range"),
+                upstream.finalUrl
             );
             clientOut.flush();
 
@@ -558,11 +581,11 @@ public final class LocalIptvRelay {
         }
     }
 
-    private UpstreamResult openUpstreamWithFallback(String initialUrl, String method, String rangeHeader) {
+    private UpstreamResult openUpstreamWithFallback(String initialUrl, String method, String rangeHeader, boolean rawMode) {
         UpstreamResult lastResult = null;
         for (int uaIdx = 0; uaIdx < USER_AGENTS.length; uaIdx++) {
             String ua = USER_AGENTS[uaIdx];
-            UpstreamResult attempt = followRedirects(initialUrl, method, rangeHeader, ua);
+            UpstreamResult attempt = followRedirects(initialUrl, method, rangeHeader, ua, rawMode);
             if (attempt == null) {
                 continue;
             }
@@ -589,7 +612,7 @@ public final class LocalIptvRelay {
         return lastResult;
     }
 
-    private UpstreamResult followRedirects(String startUrl, String method, String rangeHeader, String userAgent) {
+    private UpstreamResult followRedirects(String startUrl, String method, String rangeHeader, String userAgent, boolean rawMode) {
         String currentUrl = startUrl;
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
             HttpURLConnection conn = null;
@@ -598,11 +621,11 @@ public final class LocalIptvRelay {
                 conn = (HttpURLConnection) url.openConnection();
                 conn.setInstanceFollowRedirects(false);
                 conn.setRequestMethod(method);
-                conn.setConnectTimeout(15000);
-                conn.setReadTimeout(25000);
+                conn.setConnectTimeout(rawMode ? 25000 : 15000);
+                conn.setReadTimeout(rawMode ? 120000 : 25000);
                 conn.setRequestProperty("User-Agent", userAgent);
                 conn.setRequestProperty("Accept", "*/*");
-                conn.setRequestProperty("Accept-Encoding", "identity");
+                conn.setRequestProperty("Accept-Encoding", rawMode ? "gzip, identity" : "identity");
                 conn.setRequestProperty("Connection", "close");
                 if (rangeHeader != null && !rangeHeader.isEmpty()) {
                     conn.setRequestProperty("Range", rangeHeader);
@@ -787,7 +810,8 @@ public final class LocalIptvRelay {
         int code,
         String contentType,
         String contentLength,
-        String contentRange
+        String contentRange,
+        String finalUrl
     ) throws IOException {
         String reason = code == 206 ? "Partial Content" : (code >= 200 && code < 300 ? "OK" : "Error");
         StringBuilder sb = new StringBuilder();
@@ -799,9 +823,12 @@ public final class LocalIptvRelay {
         if (contentRange != null && !contentRange.trim().isEmpty()) {
             sb.append("Content-Range: ").append(contentRange.trim()).append("\\r\\n");
         }
+        if (finalUrl != null && !finalUrl.trim().isEmpty()) {
+            sb.append("X-Final-Url: ").append(finalUrl.replace("\\r", "").replace("\\n", "")).append("\\r\\n");
+        }
         sb.append("Accept-Ranges: bytes\\r\\n");
         sb.append("Access-Control-Allow-Origin: *\\r\\n");
-        sb.append("Access-Control-Expose-Headers: Content-Length, Content-Range, Content-Type\\r\\n");
+        sb.append("Access-Control-Expose-Headers: Content-Length, Content-Range, Content-Type, X-Final-Url\\r\\n");
         sb.append("Cache-Control: no-store\\r\\n");
         sb.append("Connection: close\\r\\n\\r\\n");
         out.write(sb.toString().getBytes(StandardCharsets.US_ASCII));

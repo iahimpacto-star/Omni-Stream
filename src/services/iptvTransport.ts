@@ -1,5 +1,11 @@
 import { Capacitor, CapacitorHttp, type HttpOptions, type HttpResponse } from '@capacitor/core';
-import { MAX_M3U_BYTES, MAX_XMLTV_BYTES, readResponseTextWithLimit } from '../utils/sanitizer';
+import {
+  estimateUtf8Bytes,
+  MAX_M3U_BYTES,
+  MAX_XMLTV_BYTES,
+  readResponseTextWithLimit,
+} from '../utils/sanitizer';
+import { getAndroidRelayConfig } from '../utils/streamCandidates';
 import {
   classifyIptvFetchError,
   isHttpUrl,
@@ -326,8 +332,8 @@ export async function executeNativeCapacitorGet(
           },
           responseType: 'text',
           disableRedirects: true,
-          connectTimeout: 20_000,
-          readTimeout: 30_000,
+          connectTimeout: 25_000,
+          readTimeout: 120_000,
         });
 
         const status = Number(res.status) || 0;
@@ -356,7 +362,7 @@ export async function executeNativeCapacitorGet(
           const finalUrl = res.url || currentUrl;
           lastFinalUrl = finalUrl;
 
-          const byteSize = new TextEncoder().encode(text).byteLength;
+          const byteSize = estimateUtf8Bytes(text);
           if (byteSize > maxBytes) {
             return {
               ok: false,
@@ -488,6 +494,188 @@ export async function executeNativeCapacitorGet(
       userAgentUsed: lastUaUsed,
     }),
   };
+}
+
+/**
+ * A0) ANDROID EMBEDDED LOOPBACK RELAY STREAMING TRANSPORT (`http://127.0.0.1:<port>/raw`)
+ * Streams 50–200 MB M3U playlists and 15–30 MB Xtream JSON arrays directly inside Android
+ * without serializing huge strings through Capacitor's Java-to-JS bridge (preventing OOM and
+ * 30s timeouts), while still using the device's own residential IP + TiviMate/VLC UA rotation
+ * + transparent GZIP decompression + live MB progress.
+ * Returns `null` ONLY if the local loopback relay isn't ready yet so caller falls back to `CapacitorHttp`.
+ */
+async function fetchViaAndroidLocalRelay(
+  url: string,
+  options: IptvTransportOptions,
+  platformLabel: string
+): Promise<IptvTransportResult | null> {
+  const relay = getAndroidRelayConfig();
+  if (!relay || typeof fetch !== 'function') {
+    return null;
+  }
+
+  const kind = options.kind || 'm3u';
+  const maxBytes = kind === 'xmltv' ? MAX_XMLTV_BYTES : MAX_M3U_BYTES;
+  const rawEndpoint = `${relay.baseUrl}/raw?token=${encodeURIComponent(relay.token)}&url=${encodeURIComponent(url)}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 125_000);
+
+  options.onStatus?.(
+    kind === 'xtream_json'
+      ? 'Descargando catálogo Xtream desde Android...'
+      : kind === 'xmltv'
+      ? 'Descargando guía EPG desde Android...'
+      : 'Descargando lista IPTV completa desde Android (la primera vez puede tardar unos segundos)...',
+    14
+  );
+
+  try {
+    const res = await fetch(rawEndpoint, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+
+    // If relay is an older build without /raw (404), fall back silently to CapacitorHttp
+    if (res.status === 404 || res.status === 403) {
+      return null;
+    }
+
+    const finalUrl = res.headers.get('X-Final-Url') || url;
+
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      const preview = extractResponsePreview(errBody, 120);
+      return {
+        ok: false,
+        text: '',
+        httpStatus: res.status,
+        usedProxy: false,
+        transportMode: 'capacitor-native',
+        finalUrl,
+        diagnostic: classifyIptvFetchError({
+          url,
+          finalUrl,
+          status: res.status,
+          rawError: preview ? `HTTP ${res.status} — ${preview}` : `El servidor respondió HTTP ${res.status}`,
+          usedProxy: false,
+          isHttpsPage: false,
+          hasSupabaseSession: false,
+          supabaseConfigured: false,
+          isNativePlatform: true,
+          platform: platformLabel,
+          transportUsed: 'CapacitorHttp',
+        }),
+      };
+    }
+
+    const limited = await readResponseTextWithLimit(res, maxBytes, (receivedBytes, totalBytes) => {
+      const mb = (receivedBytes / (1024 * 1024)).toFixed(1);
+      const pct = totalBytes && totalBytes > 0
+        ? Math.min(38, Math.max(15, Math.round(15 + (receivedBytes / totalBytes) * 23)))
+        : Math.min(36, 15 + Math.floor(receivedBytes / (2 * 1024 * 1024)));
+      options.onStatus?.(
+        kind === 'xtream_json'
+          ? `Descargando catálogo Xtream (${mb} MB)...`
+          : kind === 'xmltv'
+          ? `Descargando guía EPG (${mb} MB)...`
+          : `Descargando lista IPTV (${mb} MB)...`,
+        pct
+      );
+    });
+
+    if (!limited.ok) {
+      return {
+        ok: false,
+        text: '',
+        httpStatus: 413,
+        usedProxy: false,
+        transportMode: 'capacitor-native',
+        finalUrl,
+        diagnostic: classifyIptvFetchError({
+          url,
+          finalUrl,
+          status: 413,
+          code: 'SIZE_EXCEEDED',
+          rawError: limited.error,
+          usedProxy: false,
+          isHttpsPage: false,
+          hasSupabaseSession: false,
+          supabaseConfigured: false,
+          isNativePlatform: true,
+          platform: platformLabel,
+          transportUsed: 'CapacitorHttp',
+        }),
+      };
+    }
+
+    if (kind === 'm3u') {
+      const contentCheck = validateM3uTextContent(limited.text);
+      if (!contentCheck.valid) {
+        return {
+          ok: false,
+          text: '',
+          httpStatus: res.status,
+          usedProxy: false,
+          transportMode: 'capacitor-native',
+          finalUrl,
+          diagnostic: classifyIptvFetchError({
+            url,
+            finalUrl,
+            status: res.status,
+            code: contentCheck.isHtmlPage ? 'HTML_RESPONSE' : undefined,
+            rawError: contentCheck.reason || 'El contenido no contiene #EXTM3U ni #EXTINF.',
+            usedProxy: false,
+            isHttpsPage: false,
+            hasSupabaseSession: false,
+            supabaseConfigured: false,
+            isNativePlatform: true,
+            platform: platformLabel,
+            transportUsed: 'CapacitorHttp',
+            responsePreview: contentCheck.preview,
+          }),
+        };
+      }
+    }
+
+    return {
+      ok: true,
+      text: limited.text,
+      httpStatus: res.status,
+      usedProxy: false,
+      transportMode: 'capacitor-native',
+      finalUrl,
+    };
+  } catch (err) {
+    // If local loopback 127.0.0.1 wasn't reachable yet (e.g. cold boot), fall back to CapacitorHttp
+    if (err instanceof Error && err.name === 'AbortError') {
+      return {
+        ok: false,
+        text: '',
+        httpStatus: 504,
+        usedProxy: false,
+        transportMode: 'capacitor-native',
+        finalUrl: url,
+        diagnostic: classifyIptvFetchError({
+          url,
+          finalUrl: url,
+          status: 504,
+          code: 'TIMEOUT',
+          rawError: 'Tiempo de espera agotado (120s) descargando desde Android.',
+          usedProxy: false,
+          isHttpsPage: false,
+          hasSupabaseSession: false,
+          supabaseConfigured: false,
+          isNativePlatform: true,
+          platform: platformLabel,
+          transportUsed: 'CapacitorHttp',
+        }),
+      };
+    }
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -910,10 +1098,14 @@ export async function fetchIptvText(
   }
 
   // =========================================================================
-  // A) NATIVE ANDROID / GOOGLE TV APK -> EXCLUSIVELY CapacitorHttp.get()
-  //    NO window.fetch() fallback, NO CORS error messages!
+  // A) NATIVE ANDROID / GOOGLE TV APK -> Local loopback /raw relay (zero OOM, 120s, gzip)
+  //    with seamless CapacitorHttp.get() fallback. NO external window.fetch(), NO CORS errors!
   // =========================================================================
   if (isNative) {
+    const relayAttempt = await fetchViaAndroidLocalRelay(url, { ...options, kind }, platformName);
+    if (relayAttempt !== null) {
+      return relayAttempt;
+    }
     return executeNativeCapacitorGet(url, { ...options, kind });
   }
 
@@ -1221,7 +1413,7 @@ export async function testIptvConnection(rawUrl: string): Promise<IptvConnection
     };
   }
 
-  const byteSize = new TextEncoder().encode(res.text).byteLength;
+  const byteSize = estimateUtf8Bytes(res.text);
   const matches = res.text.match(/^#EXTINF:/gm);
   const estimatedEntries = matches ? matches.length : 0;
   const modeLabel =

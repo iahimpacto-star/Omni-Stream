@@ -295,6 +295,23 @@ function parseExtInfAttributes(line: string): Record<string, string> {
   return attrs;
 }
 
+/**
+ * Finds the separator comma in an #EXTINF line that sits OUTSIDE double-quoted attributes
+ * so titles containing commas (e.g. "El Bueno, el Feo y el Malo") are preserved intact.
+ */
+function findExtInfCommaIndex(line: string): number {
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+    } else if (ch === ',' && !inQuotes) {
+      return i;
+    }
+  }
+  return line.lastIndexOf(',');
+}
+
 function processM3UEntry(
   currentExtInf: string,
   line: string,
@@ -309,7 +326,7 @@ function processM3UEntry(
   }
 ) {
   const attrs = parseExtInfAttributes(currentExtInf);
-  const commaIdx = currentExtInf.lastIndexOf(',');
+  const commaIdx = findExtInfCommaIndex(currentExtInf);
   const rawTitle = commaIdx >= 0 ? currentExtInf.slice(commaIdx + 1).trim() : attrs['tvg-name'] || 'Sin título';
   const group = attrs['group-title'] || 'General';
   const groupLower = group.toLowerCase();
@@ -318,17 +335,20 @@ function processM3UEntry(
   const format = detectStreamFormat(line);
   const isKids = /infantil|kids|dibujos|familia|disney|animaci/i.test(`${group} ${rawTitle}`);
 
-  const seriesMatch = rawTitle.match(/^(.*?)\s*[Ss](\d{1,2})\s*[Ee](\d{1,2})(?:\s*[-:]\s*(.*))?$/);
+  const seriesMatch =
+    rawTitle.match(/^(.*?)\s*[Ss](\d{1,2})\s*[-_. ]?[Ee](\d{1,3})(?:\s*[-:]\s*(.*))?$/) ||
+    rawTitle.match(/^(.*?)\s*[Tt](\d{1,2})\s*[-_. ]?[EeCc](\d{1,3})(?:\s*[-:]\s*(.*))?$/) ||
+    rawTitle.match(/^(.*?)\s*(\d{1,2})[xX](\d{1,3})(?:\s*[-:]\s*(.*))?$/);
   const isSeriesGroup =
     Boolean(seriesMatch) ||
-    /\b(series|temporada|season|vod series)\b/i.test(groupLower) ||
+    /\b(series|serie|temporada|season|vod\s+series|novelas|telenovelas|miniseries)\b/i.test(groupLower) ||
     urlLower.includes('/series/');
   const isMovieGroup =
     !isSeriesGroup &&
-    (/\b(vod|pel[ií]culas|movies|cine vod|estrenos)\b/i.test(groupLower) ||
+    (/\b(vod|pel[ií]culas?|movies?|films?|cine\s+vod|estrenos|cinema)\b/i.test(groupLower) ||
       /\|\s*vod\s*\|/i.test(rawTitle) ||
       urlLower.includes('/movie/') ||
-      /\.(mp4|mkv|avi)(\?|$)/i.test(urlLower));
+      /\.(mp4|mkv|avi|m4v|mov)(\?|$)/i.test(urlLower));
 
   if (isSeriesGroup) {
     const rawShow = (seriesMatch ? seriesMatch[1] : rawTitle).trim() || rawTitle;
@@ -355,6 +375,7 @@ function processM3UEntry(
 
     let show = state.seriesMap.get(key);
     if (!show) {
+      const cleanedGroup = normalizeIptvTitle(group.replace(/\b(?:vod|series?)\b/gi, '').trim()).cleanTitle;
       show = {
         id: `iptv-series-${sourceId}-${state.seriesMap.size + 1}`,
         kind: 'series',
@@ -364,7 +385,7 @@ function processM3UEntry(
         durationMinutes: 48,
         rating: 7.8,
         popularity: 75,
-        genres: [normalizeIptvTitle(group.replace(/vod|series/gi, '').trim()).cleanTitle || 'Series'],
+        genres: [cleanedGroup || group || 'Series'],
         synopsis: `Serie importada automáticamente desde la lista IPTV "${playlistName}".`,
         cast: [],
         ageRating: isKids ? 'TP' : '+12',
@@ -374,6 +395,7 @@ function processM3UEntry(
         ambientColor: palette.accent,
         artworkPalette: palette,
         addedAt: Date.now() - lineIndex * 1000,
+        catalogOrigin: 'user',
         language: norm.language,
         codec: norm.codec,
         sources: [epSource],
@@ -382,7 +404,7 @@ function processM3UEntry(
       state.seriesMap.set(key, show);
     }
     show.episodes!.push({
-      id: `${show.id}-s${seasonNum}e${epNum}`,
+      id: `${show.id}-s${seasonNum}e${epNum}-${lineIndex}`,
       seasonNumber: seasonNum,
       episodeNumber: epNum,
       title: epTitle,
@@ -397,6 +419,7 @@ function processM3UEntry(
     const year = norm.year || 2024;
     const cleanTitle = norm.cleanTitle;
     const palette = pickPaletteForTitle(cleanTitle);
+    const cleanedGroup = normalizeIptvTitle(group.replace(/\b(?:vod|pel[ií]culas?|movies?)\b/gi, '').trim()).cleanTitle;
 
     state.movies.push({
       id: `iptv-movie-${sourceId}-${state.movies.length + 1}`,
@@ -407,7 +430,7 @@ function processM3UEntry(
       durationMinutes: 112,
       rating: 7.6,
       popularity: 74,
-      genres: [normalizeIptvTitle(group.replace(/vod|pel[ií]culas|movies/gi, '').trim()).cleanTitle || 'Cine'],
+      genres: [cleanedGroup || group || 'Cine'],
       synopsis: `Película VOD importada desde la lista IPTV "${playlistName}".`,
       cast: [],
       ageRating: isKids ? 'TP' : '+12',
@@ -417,6 +440,7 @@ function processM3UEntry(
       ambientColor: palette.accent,
       artworkPalette: palette,
       addedAt: Date.now() - lineIndex * 1000,
+      catalogOrigin: 'user',
       language: norm.language,
       codec: norm.codec,
       sources: [
@@ -540,7 +564,7 @@ export async function parseM3UContentAsync(
   sourceId: string,
   playlistName: string,
   onProgress?: (percent: number, counts: M3uParseLiveCounts) => void,
-  batchSize = 600
+  batchSize = 2000
 ): Promise<ParsedM3UResult> {
   const sizeCheck = validateM3uPayloadSize(content);
   if (!sizeCheck.ok) {

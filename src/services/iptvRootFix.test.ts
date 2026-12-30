@@ -199,8 +199,8 @@ test('executeNativeCapacitorGet handles manual http<->https redirects preserving
   for (const call of calls) {
     assert.equal(call.disableRedirects, true);
     assert.equal(call.responseType, 'text');
-    assert.equal(call.connectTimeout, 20_000);
-    assert.equal(call.readTimeout, 30_000);
+    assert.equal(call.connectTimeout, 25_000);
+    assert.equal(call.readTimeout, 120_000);
     assert.equal(call.headers?.['User-Agent'], NATIVE_IPTV_USER_AGENTS[0]);
     assert.equal(call.headers?.Accept, '*/*');
   }

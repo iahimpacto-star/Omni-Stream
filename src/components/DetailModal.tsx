@@ -18,6 +18,7 @@ import {
 import { useMediaStore } from '../context/MediaStore';
 import { fetchStremioAddonStreams } from '../services/availabilityMatcher';
 import { fetchMediaDetail, fetchSeriesSeasonEpisodes } from '../services/catalogService';
+import { fetchXtreamSeriesEpisodes } from '../services/sourceConnectors';
 import { formatDateEs } from '../services/tmdbService';
 import type { Episode, MediaItem, StreamSource } from '../types/media';
 import { formatDurationMinutes } from '../utils/mediaParsers';
@@ -52,6 +53,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     activeProfile,
     matchItemSources,
     registerCatalogItem,
+    enrichMediaItem,
     toggleWatchlist,
     toggleWatchedMedia,
     toggleWatchedEpisode,
@@ -62,6 +64,8 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const [detailItem, setDetailItem] = useState<MediaItem>(item);
   const [detailLoading, setDetailLoading] = useState(!item.detailLoaded);
   const [seasonLoading, setSeasonLoading] = useState(false);
+  const [xtreamEpisodesLoading, setXtreamEpisodesLoading] = useState(false);
+  const [xtreamEpisodesError, setXtreamEpisodesError] = useState<string | null>(null);
   const [stremioStreams, setStremioStreams] = useState<StreamSource[]>([]);
   const [scanningSources, setScanningSources] = useState(false);
   const [collectionMenuOpen, setCollectionMenuOpen] = useState(false);
@@ -163,6 +167,57 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     registerCatalogItem,
   ]);
 
+  // Lazily load Xtream Codes IPTV Series seasons & episodes on demand (`action=get_series_info`)
+  useEffect(() => {
+    const meta = detailItem.xtreamSeriesMeta;
+    if (detailItem.kind !== 'series' || !meta) return;
+    if (detailItem.episodes && detailItem.episodes.length > 0) return;
+
+    let active = true;
+    setXtreamEpisodesLoading(true);
+    setXtreamEpisodesError(null);
+
+    void fetchXtreamSeriesEpisodes(meta)
+      .then((res) => {
+        if (!active) return;
+        setXtreamEpisodesLoading(false);
+        if (!res || res.episodes.length === 0) {
+          setXtreamEpisodesError('No se encontraron episodios disponibles en el servidor IPTV.');
+          return;
+        }
+        setDetailItem((prev) => {
+          const updated: MediaItem = {
+            ...prev,
+            seasons: res.seasons.length > 0 ? res.seasons : prev.seasons,
+            episodes: res.episodes,
+            synopsis: res.synopsis || prev.synopsis,
+            backdrop: res.backdrop || prev.backdrop,
+            cast: res.cast && res.cast.length > 0 ? res.cast : prev.cast,
+            director: res.director || prev.director,
+          };
+          registerCatalogItem(updated);
+          enrichMediaItem(updated.id, {
+            seasons: updated.seasons,
+            episodes: updated.episodes,
+            synopsis: updated.synopsis,
+            backdrop: updated.backdrop,
+            cast: updated.cast,
+            director: updated.director,
+          });
+          return updated;
+        });
+      })
+      .catch(() => {
+        if (!active) return;
+        setXtreamEpisodesLoading(false);
+        setXtreamEpisodesError('Error cargando los episodios de esta serie IPTV.');
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [detailItem.id, detailItem.kind, detailItem.xtreamSeriesMeta, detailItem.episodes, registerCatalogItem, enrichMediaItem]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -257,19 +312,27 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   // strictly ranked by quality first, breaking ties via user's configurable sourcePriority
   const rankedSources = useMemo(() => {
     const localMatched = matchItemSources(detailItem);
-    const merged: StreamSource[] = [...localMatched];
-    const seen = new Set(
-      merged.map((s) => (s.isP2p ? `p2p::${s.infoHash || s.id}` : `${s.sourceId}::${s.url}`))
-    );
-    for (const st of stremioStreams) {
-      const key = st.isP2p ? `p2p::${st.infoHash || st.id}` : `${st.sourceId}::${st.url}`;
+    const merged: StreamSource[] = [];
+    const seen = new Set<string>();
+
+    const pushSource = (src: StreamSource) => {
+      // Never treat Xtream series catalog marker stub (`xtream-series://`) as a direct video URL
+      if (src.url.startsWith('xtream-series://')) return;
+      const key = src.isP2p ? `p2p::${src.infoHash || src.id}` : `${src.sourceId}::${src.url}`;
       if (!seen.has(key)) {
         seen.add(key);
-        merged.push(st);
+        merged.push(src);
       }
+    };
+
+    for (const s of localMatched) pushSource(s);
+    if (detailItem.kind === 'series' && nextEpisode?.sources?.length) {
+      for (const s of nextEpisode.sources) pushSource(s);
     }
+    for (const st of stremioStreams) pushSource(st);
+
     return rankSourcesQualityFirst(merged, state.settings.sourcePriority);
-  }, [detailItem, matchItemSources, stremioStreams, state.settings.sourcePriority]);
+  }, [detailItem, nextEpisode, matchItemSources, stremioStreams, state.settings.sourcePriority]);
 
   const { playable: playableSources, p2p: p2pSources } = useMemo(
     () => splitPlayableAndP2pSources(rankedSources),
@@ -752,34 +815,48 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 </div>
               )}
 
-              {/* Episodes list for Series */}
-              {detailItem.kind === 'series' && seasonTabs.length > 0 && (
+              {/* Episodes list for Series (including lazy Xtream IPTV series loading) */}
+              {detailItem.kind === 'series' && (seasonTabs.length > 0 || xtreamEpisodesLoading || xtreamEpisodesError) && (
                 <div className="pt-4 border-t border-white/[0.08]">
                   <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                     <h3 className="font-display text-base font-bold text-white">Episodios</h3>
-                    <div className="flex flex-wrap items-center gap-1.5 bg-[#121620] p-1 rounded-lg border border-white/[0.08]">
-                      {seasonTabs.slice(0, 12).map((s) => (
-                        <button
-                          key={s.seasonNumber}
-                          type="button"
-                          onClick={() => setSelectedSeason(s.seasonNumber)}
-                          className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                            selectedSeason === s.seasonNumber
-                              ? 'bg-white text-[#090B10]'
-                              : 'text-slate-300 hover:text-white'
-                          }`}
-                        >
-                          {s.label}
-                        </button>
-                      ))}
-                    </div>
+                    {seasonTabs.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 bg-[#121620] p-1 rounded-lg border border-white/[0.08]">
+                        {seasonTabs.slice(0, 20).map((s) => (
+                          <button
+                            key={s.seasonNumber}
+                            type="button"
+                            onClick={() => setSelectedSeason(s.seasonNumber)}
+                            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                              selectedSeason === s.seasonNumber
+                                ? 'bg-white text-[#090B10]'
+                                : 'text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            {s.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
-                  {seasonLoading && seasonEpisodes.length === 0 ? (
-                    <div className="space-y-3 animate-pulse">
-                      {[1, 2, 3].map((k) => (
-                        <div key={k} className="h-24 rounded-xl bg-[#121620] border border-white/[0.06]" />
-                      ))}
+                  {(seasonLoading || xtreamEpisodesLoading) && seasonEpisodes.length === 0 ? (
+                    <div className="space-y-3">
+                      {xtreamEpisodesLoading && (
+                        <div className="text-xs text-sky-300 flex items-center gap-2">
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                          <span>Cargando temporadas y episodios desde IPTV...</span>
+                        </div>
+                      )}
+                      <div className="space-y-3 animate-pulse">
+                        {[1, 2, 3].map((k) => (
+                          <div key={k} className="h-24 rounded-xl bg-[#121620] border border-white/[0.06]" />
+                        ))}
+                      </div>
+                    </div>
+                  ) : xtreamEpisodesError && seasonEpisodes.length === 0 ? (
+                    <div className="p-4 rounded-xl bg-[#121620] border border-white/[0.08] text-xs text-slate-300">
+                      {xtreamEpisodesError}
                     </div>
                   ) : (
                     <div className="space-y-3">

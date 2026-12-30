@@ -106,8 +106,8 @@ test('sanitizer enforces protocol allowlist, M3U/XMLTV size caps, and rejects XM
   assert.equal(sanitizeExternalUrl('https://www.youtube.com/watch?v=123'), 'https://www.youtube.com/watch?v=123');
 
   assert.equal(validateM3uPayloadSize('#EXTM3U\n').ok, true);
-  assert.equal(MAX_M3U_BYTES, 40 * 1024 * 1024);
-  assert.equal(MAX_XMLTV_BYTES, 50 * 1024 * 1024);
+  assert.equal(MAX_M3U_BYTES, 200 * 1024 * 1024);
+  assert.equal(MAX_XMLTV_BYTES, 120 * 1024 * 1024);
 
   const xxeXml = '<?xml version="1.0"?><!DOCTYPE tv [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><tv></tv>';
   assert.equal(validateXmltvPayload(xxeXml).ok, false);

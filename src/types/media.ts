@@ -113,6 +113,15 @@ export interface SeasonSummary {
   overview?: string;
 }
 
+export interface XtreamSeriesMeta {
+  sourceId: string;
+  server: string;
+  username: string;
+  password: string;
+  seriesId: string;
+  playlistName: string;
+}
+
 export interface MediaItem {
   id: string;
   imdbId?: string;
@@ -146,6 +155,7 @@ export interface MediaItem {
   language?: string;
   codec?: string;
   tmdbEnriched?: boolean;
+  xtreamSeriesMeta?: XtreamSeriesMeta;
   sources: StreamSource[];
   seasons?: SeasonSummary[];
   loadedSeasonNumbers?: number[];

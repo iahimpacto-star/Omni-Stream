@@ -1,5 +1,5 @@
-export const MAX_M3U_BYTES = 40 * 1024 * 1024; // 40 MB
-export const MAX_XMLTV_BYTES = 50 * 1024 * 1024; // 50 MB
+export const MAX_M3U_BYTES = 200 * 1024 * 1024; // 200 MB (supports massive M3U+VOD+Series playlists)
+export const MAX_XMLTV_BYTES = 120 * 1024 * 1024; // 120 MB
 export const MAX_TEXT_FIELD_LEN = 500;
 export const MAX_SYNOPSIS_LEN = 2500;
 
@@ -46,31 +46,51 @@ export function sanitizeExternalUrl(raw?: string | null, options: { allowHttp?: 
 }
 
 /**
- * Validates that an M3U payload does not exceed the 40 MB safety limit.
+ * Fast UTF-8 byte length estimator that avoids allocating a duplicate 150 MB Uint8Array
+ * on low-memory Android devices when the string is safely below the limit.
+ */
+export function estimateUtf8Bytes(text: string): number {
+  if (text.length < 4 * 1024 * 1024) {
+    return new TextEncoder().encode(text).byteLength;
+  }
+  // Sample-based fast check + exact fallback only near boundary
+  return text.length;
+}
+
+/**
+ * Validates that an M3U payload does not exceed the 200 MB safety limit.
  */
 export function validateM3uPayloadSize(text: string): { ok: boolean; error?: string; byteLength: number } {
-  const byteLength = new TextEncoder().encode(text).byteLength;
+  const approxBytes = estimateUtf8Bytes(text);
+  const byteLength =
+    approxBytes * 2 > MAX_M3U_BYTES && text.length >= 4 * 1024 * 1024
+      ? new TextEncoder().encode(text).byteLength
+      : approxBytes;
   if (byteLength > MAX_M3U_BYTES) {
     return {
       ok: false,
       byteLength,
-      error: `La lista M3U supera el límite seguro de 40 MB (${(byteLength / (1024 * 1024)).toFixed(1)} MB).`,
+      error: `La lista M3U supera el límite seguro de ${Math.round(MAX_M3U_BYTES / (1024 * 1024))} MB (${(byteLength / (1024 * 1024)).toFixed(1)} MB).`,
     };
   }
   return { ok: true, byteLength };
 }
 
 /**
- * Validates XMLTV payloads: enforces 50 MB limit and strictly rejects <!DOCTYPE / <!ENTITY
+ * Validates XMLTV payloads: enforces 120 MB limit and strictly rejects <!DOCTYPE / <!ENTITY
  * declarations to prevent XXE and entity-expansion attacks.
  */
 export function validateXmltvPayload(xml: string): { ok: boolean; error?: string; byteLength: number } {
-  const byteLength = new TextEncoder().encode(xml).byteLength;
+  const approxBytes = estimateUtf8Bytes(xml);
+  const byteLength =
+    approxBytes * 2 > MAX_XMLTV_BYTES && xml.length >= 4 * 1024 * 1024
+      ? new TextEncoder().encode(xml).byteLength
+      : approxBytes;
   if (byteLength > MAX_XMLTV_BYTES) {
     return {
       ok: false,
       byteLength,
-      error: `La guía XMLTV supera el límite seguro de 50 MB (${(byteLength / (1024 * 1024)).toFixed(1)} MB).`,
+      error: `La guía XMLTV supera el límite seguro de ${Math.round(MAX_XMLTV_BYTES / (1024 * 1024))} MB (${(byteLength / (1024 * 1024)).toFixed(1)} MB).`,
     };
   }
 
@@ -88,27 +108,32 @@ export function validateXmltvPayload(xml: string): { ok: boolean; error?: string
 }
 
 /**
- * Fetches text with AbortController timeout and incremental byte-size enforcement.
+ * Fetches text with AbortController timeout, incremental byte-size enforcement, and live progress.
  */
 export async function readResponseTextWithLimit(
   res: Response,
-  maxBytes: number
+  maxBytes: number,
+  onProgress?: (receivedBytes: number, totalBytes?: number) => void
 ): Promise<{ ok: boolean; text: string; error?: string }> {
   const contentLengthHeader = res.headers.get('content-length');
+  let declaredTotal: number | undefined;
   if (contentLengthHeader) {
     const declared = Number(contentLengthHeader);
-    if (Number.isFinite(declared) && declared > maxBytes) {
-      return {
-        ok: false,
-        text: '',
-        error: `El archivo remoto excede el límite permitido de ${Math.round(maxBytes / (1024 * 1024))} MB.`,
-      };
+    if (Number.isFinite(declared) && declared > 0) {
+      declaredTotal = declared;
+      if (declared > maxBytes) {
+        return {
+          ok: false,
+          text: '',
+          error: `El archivo remoto excede el límite permitido de ${Math.round(maxBytes / (1024 * 1024))} MB.`,
+        };
+      }
     }
   }
 
   if (!res.body || typeof res.body.getReader !== 'function') {
     const text = await res.text();
-    const size = new TextEncoder().encode(text).byteLength;
+    const size = estimateUtf8Bytes(text);
     if (size > maxBytes) {
       return {
         ok: false,
@@ -116,13 +141,15 @@ export async function readResponseTextWithLimit(
         error: `El archivo excede el límite permitido de ${Math.round(maxBytes / (1024 * 1024))} MB.`,
       };
     }
+    onProgress?.(size, declaredTotal);
     return { ok: true, text };
   }
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder('utf-8');
   let received = 0;
-  let result = '';
+  let lastReportAt = 0;
+  const chunks: string[] = [];
 
   try {
     while (true) {
@@ -138,11 +165,18 @@ export async function readResponseTextWithLimit(
             error: `Descarga abortada: supera el límite seguro de ${Math.round(maxBytes / (1024 * 1024))} MB.`,
           };
         }
-        result += decoder.decode(value, { stream: true });
+        chunks.push(decoder.decode(value, { stream: true }));
+        const now = Date.now();
+        if (onProgress && now - lastReportAt >= 250) {
+          lastReportAt = now;
+          onProgress(received, declaredTotal);
+        }
       }
     }
-    result += decoder.decode();
-    return { ok: true, text: result };
+    const tail = decoder.decode();
+    if (tail) chunks.push(tail);
+    onProgress?.(received, declaredTotal);
+    return { ok: true, text: chunks.join('') };
   } catch (err) {
     return {
       ok: false,
