@@ -398,6 +398,7 @@ function processM3UEntry(
         catalogOrigin: 'user',
         language: norm.language,
         codec: norm.codec,
+        iptvGroup: group || cleanedGroup || 'Series',
         sources: [epSource],
         episodes: [],
       };
@@ -443,6 +444,7 @@ function processM3UEntry(
       catalogOrigin: 'user',
       language: norm.language,
       codec: norm.codec,
+      iptvGroup: group || cleanedGroup || 'Cine',
       sources: [
         {
           id: `${sourceId}-mov-${lineIndex}`,
@@ -1262,3 +1264,108 @@ export function formatVideoSeconds(seconds: number): string {
   }
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
+
+export interface ContentGroupInfo {
+  key: string;
+  name: string;
+  hidden: boolean;
+  count: number;
+  regionTag: string;
+}
+
+/**
+ * Returns the IPTV category/group name for an imported movie or series.
+ * Falls back cleanly to `genres[0]` for items already cached in IndexedDB prior to `iptvGroup`.
+ * Returns `undefined` for non-IPTV items (Discover/TMDB/Plex/Stremio) so they are never hidden by IPTV filters.
+ */
+export function getMediaItemIptvGroup(item: MediaItem): string | undefined {
+  if (item.iptvGroup && item.iptvGroup.trim()) {
+    return item.iptvGroup.trim();
+  }
+  const hasIptvSource = item.sources.some((s) => s.sourceType === 'iptv');
+  if (!hasIptvSource) return undefined;
+  const firstGenre = item.genres?.[0]?.trim();
+  return firstGenre || (item.kind === 'series' ? 'IPTV Series' : 'IPTV Películas');
+}
+
+/**
+ * Builds the country-tagged list of IPTV Movie or Series groups for Settings filtering.
+ */
+export function summarizeMediaIptvGroups(
+  items: MediaItem[],
+  kind: 'movie' | 'series',
+  hiddenGroupKeys: ReadonlySet<string>
+): ContentGroupInfo[] {
+  const counts = new Map<string, number>();
+  const sampleLang = new Map<string, string | undefined>();
+
+  for (const item of items) {
+    if (item.kind !== kind) continue;
+    const group = getMediaItemIptvGroup(item);
+    if (!group) continue;
+    counts.set(group, (counts.get(group) || 0) + 1);
+    if (!sampleLang.has(group) && item.language) {
+      sampleLang.set(group, item.language);
+    }
+  }
+
+  return Array.from(counts.entries())
+    .map(([key, count]) => ({
+      key,
+      name: key,
+      hidden: hiddenGroupKeys.has(key),
+      count,
+      regionTag: detectGroupCountryTag(key, sampleLang.get(key)),
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'es'));
+}
+
+export type TvGroupIconKind =
+  | 'sports'
+  | 'movies'
+  | 'series'
+  | 'kids'
+  | 'news'
+  | 'docs'
+  | 'music'
+  | 'tdt'
+  | 'movistar'
+  | 'adult'
+  | 'general';
+
+/**
+ * Maps any IPTV TV group name to a crisp Movistar Plus+ visual category icon kind.
+ */
+export function getTvGroupCategoryKind(groupName: string): TvGroupIconKind {
+  const g = (groupName || '').toLowerCase();
+  if (/(xxx|adult|adulto|porn|\+18|18\+)/i.test(g)) return 'adult';
+  if (/(deport|sport|f[uú]tbol|futbol|laliga|la liga|champions|dazn|motor|f1|nba|tennis|tenis|golf|box|ufc|be[ií]n|eurosport)/i.test(g)) {
+    return 'sports';
+  }
+  if (/(cine|pel[ií]cula|movie|estreno|taquilla|film|cinema|acci[oó]n|comedia|drama|terror|vod)/i.test(g)) {
+    return 'movies';
+  }
+  if (/(serie|novela|ficci[oó]n|hbo|netflix|amazon|prime|apple|disney\+|skyshowtime|axn|fox|warner|syfy|calle 13)/i.test(g)) {
+    return 'series';
+  }
+  if (/(infantil|kids|ni[ñn]os|dibujo|cartoon|disney|boing|clan|nick|baby|junior|familia)/i.test(g)) {
+    return 'kids';
+  }
+  if (/(notic|news|info|24h|actualidad|econom|cnn|bbc|euronews)/i.test(g)) {
+    return 'news';
+  }
+  if (/(documental|docu|natura|historia|history|discovery|national|nat geo|ciencia|viaj|odisea|caza|pesca|cocina)/i.test(g)) {
+    return 'docs';
+  }
+  if (/(m[uú]sic|music|concierto|radio|mtv|vh1|hits|opera|cl[aá]sica)/i.test(g)) {
+    return 'music';
+  }
+  if (/(tdt|auton[oó]m|regional|general|espa[ñn]a|spain|nacional|abierto)/i.test(g)) {
+    return 'tdt';
+  }
+  if (/(movistar|m\+|plus\+|vamos|cero|#0)/i.test(g)) {
+    return 'movistar';
+  }
+  return 'general';
+}
+

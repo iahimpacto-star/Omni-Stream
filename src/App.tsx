@@ -11,6 +11,7 @@ import { MobileBottomNav } from './components/MobileBottomNav';
 import { MyListView } from './components/MyListView';
 import { OfflineIndicator } from './components/PWAInstallPrompt';
 import { PinLockModal } from './components/PinLockModal';
+import type { FilterScope } from './components/ContentGroupFilterPanel';
 import { SourcesSettingsModal, type ModalTab } from './components/SourcesSettingsModal';
 import { TopNav } from './components/TopNav';
 import { TvLinkModal } from './components/TvLinkModal';
@@ -87,6 +88,7 @@ const OmniStreamShell: React.FC = () => {
   const [searchOpen, setSearchOpen] = useState(false);
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [sourcesInitialTab, setSourcesInitialTab] = useState<ModalTab>('plex');
+  const [sourcesFilterScope, setSourcesFilterScope] = useState<FilterScope>('tv');
   const [sourcesFocusTmdb, setSourcesFocusTmdb] = useState(false);
   const [liveInitialMode, setLiveInitialMode] = useState<'epg' | 'multi2' | 'multi4'>('epg');
   const [liveInitialChannelId, setLiveInitialChannelId] = useState<string | undefined>(undefined);
@@ -229,9 +231,10 @@ const OmniStreamShell: React.FC = () => {
   }, []);
 
   const openSourcesModal = useCallback(
-    (tab: ModalTab = 'plex', focusTmdb = false) => {
+    (tab: ModalTab = 'plex', focusTmdb = false, filterScope: FilterScope = 'tv') => {
       requestPinProtectedAction(() => {
         setSourcesInitialTab(tab);
+        setSourcesFilterScope(filterScope);
         setSourcesFocusTmdb(focusTmdb);
         setSourcesOpen(true);
       }, 'Abrir Fuentes y Ajustes');
@@ -419,6 +422,7 @@ const OmniStreamShell: React.FC = () => {
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
             onOpenTmdbSettings={() => openSourcesModal('settings', true)}
+            onOpenGroupFilters={() => openSourcesModal('groups', false, 'movies')}
             onAmbientChange={setAmbientColor}
           />
         )}
@@ -433,6 +437,7 @@ const OmniStreamShell: React.FC = () => {
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
             onOpenTmdbSettings={() => openSourcesModal('settings', true)}
+            onOpenGroupFilters={() => openSourcesModal('groups', false, 'series')}
             onAmbientChange={setAmbientColor}
           />
         )}
@@ -452,6 +457,7 @@ const OmniStreamShell: React.FC = () => {
             initialChannelId={liveInitialChannelId}
             initialSourceId={liveInitialSourceId}
             onOpenAddPlaylist={() => openSourcesModal('iptv')}
+            onOpenGroupFilters={() => openSourcesModal('groups', false, 'tv')}
             onRequestPinUnlock={requestPinProtectedAction}
           />
         )}
@@ -502,6 +508,7 @@ const OmniStreamShell: React.FC = () => {
       {sourcesOpen && (
         <SourcesSettingsModal
           initialTab={sourcesInitialTab}
+          initialFilterScope={sourcesFilterScope}
           focusTmdbInput={sourcesFocusTmdb}
           onClose={() => {
             setSourcesOpen(false);

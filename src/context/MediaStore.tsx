@@ -48,9 +48,12 @@ import type {
   WatchProgress,
 } from '../types/media';
 import {
+  type ContentGroupInfo,
   filterActiveEpgWindow,
   fuseMediaItems,
+  getMediaItemIptvGroup,
   resolveLiveChannels,
+  summarizeMediaIptvGroups,
   type ResolvedChannel,
   validateBackupPayload,
 } from '../utils/mediaParsers';
@@ -141,6 +144,8 @@ function createDefaultPrefs(): LightweightPrefsState {
       'ch-doc-natura': { watchCount: 8, lastWatchedAt: Date.now() - 1800_000 },
     },
     groupCustomizations: {},
+    hiddenMovieGroups: [],
+    hiddenSeriesGroups: [],
     favoriteChannelLists: [
       {
         id: 'fav-general',
@@ -191,6 +196,8 @@ function loadInitialPrefs(): { prefs: LightweightPrefsState; legacyCatalog?: Cat
                 ? parsed.groupOrder
                 : [],
             groupCustomizations: compactGroupCustomizations(parsed.groupCustomizations),
+            hiddenMovieGroups: Array.isArray(parsed.hiddenMovieGroups) ? parsed.hiddenMovieGroups : [],
+            hiddenSeriesGroups: Array.isArray(parsed.hiddenSeriesGroups) ? parsed.hiddenSeriesGroups : [],
             settings: { ...DEFAULT_SETTINGS, ...parsed.settings },
           },
         };
@@ -277,6 +284,8 @@ interface MediaStoreValue {
   liveChannels: ResolvedChannel[];
   allChannelsIncludingHidden: ResolvedChannel[];
   allGroups: Array<{ key: string; name: string; hidden: boolean; count: number }>;
+  allMovieGroups: ContentGroupInfo[];
+  allSeriesGroups: ContentGroupInfo[];
   epgPrograms: EpgProgram[];
   epgByChannel: Map<string, EpgProgram[]>;
   previousChannel: ResolvedChannel | undefined;
@@ -340,6 +349,8 @@ interface MediaStoreValue {
   updateGroupCustomization: (groupKey: string, patch: Partial<GroupCustomization>) => void;
   batchUpdateGroupVisibility: (updates: Record<string, boolean>) => void;
   batchUpdateChannelVisibility: (updates: Record<string, boolean>) => void;
+  batchUpdateMovieGroupVisibility: (updates: Record<string, boolean>) => void;
+  batchUpdateSeriesGroupVisibility: (updates: Record<string, boolean>) => void;
   recordChannelWatch: (channelId: string) => void;
   toggleFavoriteChannel: (channelId: string, listId?: string) => void;
   createFavoriteList: (name: string) => void;
@@ -525,19 +536,59 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     [prefs.settings.sourcePriority]
   );
 
-  // Active user-imported media (Plex, IPTV VOD, Catálogo Propio, etc.)
-  const activeUserCustomMedia = useMemo(() => {
-    const filtered: MediaItem[] = [];
-    const seenSourceIds = new Set<string>();
+  const hiddenMovieGroupSet = useMemo(
+    () => new Set(prefs.hiddenMovieGroups || []),
+    [prefs.hiddenMovieGroups]
+  );
+
+  const hiddenSeriesGroupSet = useMemo(
+    () => new Set(prefs.hiddenSeriesGroups || []),
+    [prefs.hiddenSeriesGroups]
+  );
+
+  // Enabled user-imported media BEFORE movie/series group visibility filters (so Settings always sees all groups)
+  const enabledUserCustomMediaRaw = useMemo(() => {
+    const enabledItems: MediaItem[] = [];
     for (const item of catalog.customMedia) {
       const activeSources = item.sources.filter(
         (s) => enabledSourceIds.has(s.sourceId) || s.sourceId === 'direct-manual'
       );
       if (activeSources.length === 0) continue;
-      for (const s of activeSources) seenSourceIds.add(s.sourceId);
-      filtered.push(
+      enabledItems.push(
         activeSources.length === item.sources.length ? item : { ...item, sources: activeSources }
       );
+    }
+    return enabledItems;
+  }, [catalog.customMedia, enabledSourceIds]);
+
+  const allMovieGroups = useMemo(
+    () => summarizeMediaIptvGroups(enabledUserCustomMediaRaw, 'movie', hiddenMovieGroupSet),
+    [enabledUserCustomMediaRaw, hiddenMovieGroupSet]
+  );
+
+  const allSeriesGroups = useMemo(
+    () => summarizeMediaIptvGroups(enabledUserCustomMediaRaw, 'series', hiddenSeriesGroupSet),
+    [enabledUserCustomMediaRaw, hiddenSeriesGroupSet]
+  );
+
+  // Active user-imported media (Plex, IPTV VOD, Catálogo Propio, etc.) with Settings group filters applied
+  const activeUserCustomMedia = useMemo(() => {
+    const filtered: MediaItem[] = [];
+    const seenSourceIds = new Set<string>();
+    const hasMovieGroupFilter = hiddenMovieGroupSet.size > 0;
+    const hasSeriesGroupFilter = hiddenSeriesGroupSet.size > 0;
+
+    for (const item of enabledUserCustomMediaRaw) {
+      if (item.kind === 'movie' && hasMovieGroupFilter) {
+        const grp = getMediaItemIptvGroup(item);
+        if (grp && hiddenMovieGroupSet.has(grp)) continue;
+      } else if (item.kind === 'series' && hasSeriesGroupFilter) {
+        const grp = getMediaItemIptvGroup(item);
+        if (grp && hiddenSeriesGroupSet.has(grp)) continue;
+      }
+
+      for (const s of item.sources) seenSourceIds.add(s.sourceId);
+      filtered.push(item);
     }
     // Fast-path: when all VOD items come from a single source (e.g. 20,000 IPTV movies & series),
     // skip expensive cross-source NFD regex fusion to keep Android mobile 60fps instant.
@@ -545,7 +596,7 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       return filtered;
     }
     return fuseMediaItems(filtered);
-  }, [catalog.customMedia, enabledSourceIds]);
+  }, [enabledUserCustomMediaRaw, hiddenMovieGroupSet, hiddenSeriesGroupSet]);
 
   // Fast O(1) cross-matching index for all user local sources
   const localMediaIndex = useMemo(
@@ -1327,6 +1378,40 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     });
   }, []);
 
+  const batchUpdateMovieGroupVisibility = useCallback((updates: Record<string, boolean>) => {
+    setPrefs((prev) => {
+      const hiddenSet = new Set(prev.hiddenMovieGroups || []);
+      for (const [groupKey, hidden] of Object.entries(updates)) {
+        if (hidden) {
+          hiddenSet.add(groupKey);
+        } else {
+          hiddenSet.delete(groupKey);
+        }
+      }
+      return {
+        ...prev,
+        hiddenMovieGroups: Array.from(hiddenSet),
+      };
+    });
+  }, []);
+
+  const batchUpdateSeriesGroupVisibility = useCallback((updates: Record<string, boolean>) => {
+    setPrefs((prev) => {
+      const hiddenSet = new Set(prev.hiddenSeriesGroups || []);
+      for (const [groupKey, hidden] of Object.entries(updates)) {
+        if (hidden) {
+          hiddenSet.add(groupKey);
+        } else {
+          hiddenSet.delete(groupKey);
+        }
+      }
+      return {
+        ...prev,
+        hiddenSeriesGroups: Array.from(hiddenSet),
+      };
+    });
+  }, []);
+
   const recordChannelWatch = useCallback((channelId: string) => {
     setPrefs((prev) => {
       const current = prev.channelCustomizations[channelId] || {};
@@ -1442,6 +1527,8 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         groupOrder: merged.groupOrder,
         channelCustomizations: merged.channelCustomizations,
         groupCustomizations: merged.groupCustomizations,
+        hiddenMovieGroups: Array.isArray(merged.hiddenMovieGroups) ? merged.hiddenMovieGroups : prevPrefs.hiddenMovieGroups || [],
+        hiddenSeriesGroups: Array.isArray(merged.hiddenSeriesGroups) ? merged.hiddenSeriesGroups : prevPrefs.hiddenSeriesGroups || [],
         favoriteChannelLists: merged.favoriteChannelLists,
         lastChannelId: merged.lastChannelId,
         previousChannelId: merged.previousChannelId,
@@ -1501,6 +1588,8 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     liveChannels,
     allChannelsIncludingHidden,
     allGroups,
+    allMovieGroups,
+    allSeriesGroups,
     epgPrograms,
     epgByChannel,
     previousChannel,
@@ -1535,6 +1624,8 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     updateGroupCustomization,
     batchUpdateGroupVisibility,
     batchUpdateChannelVisibility,
+    batchUpdateMovieGroupVisibility,
+    batchUpdateSeriesGroupVisibility,
     recordChannelWatch,
     toggleFavoriteChannel,
     createFavoriteList,

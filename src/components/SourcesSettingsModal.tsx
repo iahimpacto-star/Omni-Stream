@@ -8,6 +8,7 @@ import {
   ChevronDown,
   Database,
   Download,
+  Filter,
   FolderOpen,
   Globe,
   HardDrive,
@@ -62,6 +63,7 @@ import {
 } from '../utils/urlPolicy';
 import { AddIptvModal } from './AddIptvModal';
 import { AndroidApkModal } from './AndroidApkModal';
+import { ContentGroupFilterPanel, type FilterScope } from './ContentGroupFilterPanel';
 import { IptvImportWizard, type PendingIptvImport } from './IptvImportWizard';
 import { SOURCE_TYPE_META } from './MediaArtwork';
 import { PlexSourcePanel } from './PlexSourcePanel';
@@ -69,11 +71,12 @@ import { SecurityDiagnosticsPanel } from './SecurityDiagnosticsPanel';
 import { SetupWizardModal } from './SetupWizardModal';
 import { StremioSourcePanel } from './StremioSourcePanel';
 
-export type ModalTab = 'plex' | 'stremio' | 'iptv' | 'catalog' | 'settings';
+export type ModalTab = 'plex' | 'stremio' | 'iptv' | 'groups' | 'catalog' | 'settings';
 
 interface SourcesSettingsModalProps {
   onClose: () => void;
   initialTab?: ModalTab;
+  initialFilterScope?: FilterScope;
   focusTmdbInput?: boolean;
   onOpenTvLink?: () => void;
   onOpenLivePlaylist?: (sourceId: string, firstChannelId?: string) => void;
@@ -105,6 +108,7 @@ const LANGUAGE_OPTIONS = [
 export const SourcesSettingsModal: React.FC<SourcesSettingsModalProps> = ({
   onClose,
   initialTab = 'plex',
+  initialFilterScope = 'tv',
   focusTmdbInput = false,
   onOpenTvLink,
   onOpenLivePlaylist,
@@ -540,6 +544,7 @@ export const SourcesSettingsModal: React.FC<SourcesSettingsModalProps> = ({
             { id: 'plex', label: 'Plex', icon: Server },
             { id: 'stremio', label: 'Stremio', icon: Tv },
             { id: 'iptv', label: 'IPTV y EPG', icon: Radio },
+            { id: 'groups', label: 'Países y Grupos', icon: Filter },
             { id: 'catalog', label: 'Catálogo Propio', icon: HardDrive },
             { id: 'settings', label: 'Ajustes y Perfiles', icon: Settings },
           ].map((t) => {
@@ -604,6 +609,14 @@ export const SourcesSettingsModal: React.FC<SourcesSettingsModalProps> = ({
               onFeedback={showMsg}
               onSyncManualSource={(src) => handleSyncSource(src)}
               syncingManualId={syncingId}
+            />
+          )}
+
+          {/* ===================== PAÍSES Y GRUPOS (TV / PELÍCULAS / SERIES) ===================== */}
+          {tab === 'groups' && (
+            <ContentGroupFilterPanel
+              initialScope={initialFilterScope}
+              onFeedback={showMsg}
             />
           )}
 
@@ -837,6 +850,31 @@ export const SourcesSettingsModal: React.FC<SourcesSettingsModalProps> = ({
                     </label>
                   </div>
                 </div>
+              </div>
+
+              {/* Direct Shortcut to Countries & Groups Filter (TV, Movies & Series) */}
+              <div className="p-5 rounded-xl bg-[#0099FF]/[0.08] border border-[#0099FF]/30 flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-start gap-3 min-w-0 flex-1">
+                  <div className="w-10 h-10 rounded-xl bg-[#0099FF]/20 border border-[#0099FF]/40 flex items-center justify-center text-[#38BDF8] shrink-0">
+                    <Filter className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="font-display text-sm font-bold text-white">
+                      Filtrar países y grupos (TV, Películas y Series)
+                    </h3>
+                    <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">
+                      Marca o desmarca todos los países y categorías de golpe para decidir exactamente qué contenido aparece en TV en Directo, Películas y Series.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTab('groups')}
+                  className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#0099FF] hover:bg-[#38BDF8] text-[#060910] text-xs font-bold transition-colors cursor-pointer shrink-0"
+                >
+                  <Filter className="w-4 h-4" />
+                  <span>Abrir filtros de países y grupos</span>
+                </button>
               </div>
 
               {/* Native Android / Google TV APK Installer Card (shown on Web/PWA) */}

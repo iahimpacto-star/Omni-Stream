@@ -180,6 +180,7 @@ export function mapXtreamSeriesRows(
       catalogOrigin: 'user',
       language: norm.language,
       codec: norm.codec,
+      iptvGroup: seriesGroup,
       xtreamSeriesMeta: {
         sourceId: source.id,
         server: base,
@@ -749,6 +750,7 @@ export async function syncIptvSource(
             catalogOrigin: 'user',
             language: norm.language,
             codec: norm.codec,
+            iptvGroup: vodGroup,
             sources: [
               {
                 id: `xt-vod-src-${source.id}-${v.stream_id || idx}`,

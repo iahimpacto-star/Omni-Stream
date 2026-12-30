@@ -155,6 +155,7 @@ export interface MediaItem {
   language?: string;
   codec?: string;
   tmdbEnriched?: boolean;
+  iptvGroup?: string;
   xtreamSeriesMeta?: XtreamSeriesMeta;
   sources: StreamSource[];
   seasons?: SeasonSummary[];
@@ -360,6 +361,8 @@ export interface PersistedState {
   groupOrder: string[];
   channelCustomizations: Record<string, ChannelCustomization>;
   groupCustomizations: Record<string, GroupCustomization>;
+  hiddenMovieGroups?: string[];
+  hiddenSeriesGroups?: string[];
   favoriteChannelLists: FavoriteChannelList[];
   plexAccount?: PlexAccountState;
   stremioAccount?: StremioAccountState;

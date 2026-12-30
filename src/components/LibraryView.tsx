@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarClock,
   Check,
+  Filter,
   Grid2x2,
   Grid3x3,
   LayoutGrid,
@@ -39,6 +40,7 @@ interface LibraryViewProps {
   onPlayMedia: (item: MediaItem, source?: StreamSource) => void;
   onOpenUpcoming?: () => void;
   onOpenTmdbSettings?: () => void;
+  onOpenGroupFilters?: () => void;
   onAmbientChange: (color: string) => void;
 }
 
@@ -175,10 +177,25 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onPlayMedia,
   onOpenUpcoming,
   onOpenTmdbSettings,
+  onOpenGroupFilters,
   onAmbientChange,
 }) => {
-  const { state, activeProfile, movies, series, discoverLoading, enrichMediaItem } = useMediaStore();
+  const {
+    state,
+    activeProfile,
+    movies,
+    series,
+    allMovieGroups,
+    allSeriesGroups,
+    discoverLoading,
+    enrichMediaItem,
+  } = useMediaStore();
   const baseItems = kind === 'movie' ? movies : series;
+  const vodGroups = kind === 'movie' ? allMovieGroups : allSeriesGroups;
+  const hiddenVodGroupsCount = useMemo(
+    () => vodGroups.filter((g) => g.hidden).length,
+    [vodGroups]
+  );
 
   const [availabilityScope, setAvailabilityScope] = useState<'all' | 'mine'>(() =>
     baseItems.some((item) => item.sources.length > 0) ? 'mine' : 'all'
@@ -425,16 +442,39 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </button>
           </div>
 
-          {onOpenUpcoming && (
-            <button
-              type="button"
-              onClick={onOpenUpcoming}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-amber-400/10 hover:bg-amber-400/20 border border-amber-400/25 text-xs font-semibold text-amber-200 transition-colors cursor-pointer"
-            >
-              <CalendarClock className="w-3.5 h-3.5 text-amber-300" />
-              <span>Ver próximos estrenos</span>
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenGroupFilters && vodGroups.length > 0 && (
+              <button
+                type="button"
+                data-testid={`library-filter-groups-${kind}`}
+                onClick={onOpenGroupFilters}
+                className={`min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                  hiddenVodGroupsCount > 0
+                    ? 'bg-[#0099FF]/15 border-[#0099FF]/45 text-sky-100 hover:bg-[#0099FF]/25'
+                    : 'bg-[#121620] border-white/[0.1] text-slate-200 hover:bg-white/[0.08]'
+                }`}
+              >
+                <Filter className="w-3.5 h-3.5 text-[#0099FF]" />
+                <span>Filtrar países y grupos</span>
+                {hiddenVodGroupsCount > 0 && (
+                  <span className="font-mono text-[11px] text-[#38BDF8] tabular-nums">
+                    · {hiddenVodGroupsCount} ocultos
+                  </span>
+                )}
+              </button>
+            )}
+
+            {onOpenUpcoming && (
+              <button
+                type="button"
+                onClick={onOpenUpcoming}
+                className="min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-amber-400/10 hover:bg-amber-400/20 border border-amber-400/25 text-xs font-semibold text-amber-200 transition-colors cursor-pointer"
+              >
+                <CalendarClock className="w-3.5 h-3.5 text-amber-300" />
+                <span>Ver próximos estrenos</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Source Quick Tabs + Search + Density */}

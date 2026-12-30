@@ -1,31 +1,40 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeftRight,
-  ChevronDown,
+  ArrowLeft,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
-  Clock,
-  EyeOff,
+  Clapperboard,
+  Compass,
+  Film,
   Filter,
   Grid2x2,
   LayoutGrid,
   List,
   Maximize2,
+  Music,
+  Newspaper,
   Play,
   Plus,
+  Radio,
   Search,
+  ShieldAlert,
   SlidersHorizontal,
+  Smile,
+  Sparkles,
   Star,
+  Trophy,
   Tv,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import { useMediaStore } from '../context/MediaStore';
 import { usePlatform } from '../context/PlatformContext';
 import { useContainerVirtualizer } from '../hooks/useVirtualizer';
 import type { EpgProgram, LiveChannel } from '../types/media';
-import { formatClockTime, type ResolvedChannel } from '../utils/mediaParsers';
+import {
+  formatClockTime,
+  getTvGroupCategoryKind,
+  type ResolvedChannel,
+  type TvGroupIconKind,
+} from '../utils/mediaParsers';
 import { ChannelManagerModal } from './ChannelManagerModal';
 import { HlsVideo } from './HlsVideo';
 import { ChannelLogo } from './MediaArtwork';
@@ -36,6 +45,7 @@ interface LiveTvViewProps {
   initialChannelId?: string;
   initialSourceId?: string;
   onOpenAddPlaylist?: () => void;
+  onOpenGroupFilters?: () => void;
   onRequestPinUnlock?: (action: () => void, reason?: string) => void;
 }
 
@@ -44,7 +54,342 @@ type ViewMode = 'movistar' | 'epg' | 'multi2' | 'multi4';
 const PX_PER_MIN = 3.5;
 const TOTAL_TIMELINE_HOURS = 8;
 const TOTAL_TIMELINE_PX = TOTAL_TIMELINE_HOURS * 60 * PX_PER_MIN;
-const GRID_PAGE_SIZE = 72;
+const GRID_PAGE_SIZE = 60;
+const ROW_GROUPS_PAGE_SIZE = 12;
+const MAX_CARDS_PER_ROW = 18;
+
+const GROUP_ICON_STYLES: Record<
+  TvGroupIconKind,
+  {
+    icon: React.ComponentType<{ className?: string }>;
+    tintBg: string;
+    tintText: string;
+  }
+> = {
+  sports: { icon: Trophy, tintBg: 'bg-emerald-500/15', tintText: 'text-emerald-300' },
+  movies: { icon: Film, tintBg: 'bg-amber-500/15', tintText: 'text-amber-300' },
+  series: { icon: Clapperboard, tintBg: 'bg-violet-500/15', tintText: 'text-violet-300' },
+  kids: { icon: Smile, tintBg: 'bg-pink-500/15', tintText: 'text-pink-300' },
+  news: { icon: Newspaper, tintBg: 'bg-sky-500/15', tintText: 'text-sky-300' },
+  docs: { icon: Compass, tintBg: 'bg-teal-500/15', tintText: 'text-teal-300' },
+  music: { icon: Music, tintBg: 'bg-fuchsia-500/15', tintText: 'text-fuchsia-300' },
+  tdt: { icon: Radio, tintBg: 'bg-cyan-500/15', tintText: 'text-cyan-300' },
+  movistar: { icon: Sparkles, tintBg: 'bg-[#0099FF]/20', tintText: 'text-[#38BDF8]' },
+  adult: { icon: ShieldAlert, tintBg: 'bg-rose-500/15', tintText: 'text-rose-300' },
+  general: { icon: Tv, tintBg: 'bg-slate-500/15', tintText: 'text-slate-200' },
+};
+
+function getGroupVisual(groupName: string) {
+  const kind = getTvGroupCategoryKind(groupName);
+  return GROUP_ICON_STYLES[kind] || GROUP_ICON_STYLES.general;
+}
+
+function getChannelInitials(name: string): string {
+  const cleaned = name
+    .replace(/\[.*?\]|\(.*?\)/g, '')
+    .replace(/\b(FHD|UHD|4K|HD|SD|HEVC|ES|ESPAÑA)\b/gi, '')
+    .trim();
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  if (words.length === 0) return name.slice(0, 2).toUpperCase();
+  if (words.length === 1) return words[0].slice(0, 3).toUpperCase();
+  return `${words[0][0] || ''}${words[1][0] || ''}`.toUpperCase();
+}
+
+/**
+ * Large, centered Movistar Plus+ style channel logo inside a 16:9 broadcast card stage.
+ */
+const ChannelStageLogo: React.FC<{ name: string; logo?: string; color: string }> = React.memo(
+  ({ name, logo, color }) => {
+    const [imgError, setImgError] = useState(false);
+
+    useEffect(() => {
+      setImgError(false);
+    }, [logo]);
+
+    if (logo && !imgError) {
+      return (
+        <img
+          src={logo}
+          alt={name}
+          loading="lazy"
+          decoding="async"
+          onError={() => setImgError(true)}
+          className="max-w-[66%] max-h-[58%] object-contain drop-shadow-[0_6px_18px_rgba(0,0,0,0.65)] transition-transform duration-300 group-hover:scale-105 select-none"
+        />
+      );
+    }
+
+    return (
+      <div
+        className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl flex items-center justify-center font-display font-extrabold text-xl sm:text-2xl tracking-tight text-white shadow-xl border border-white/15 select-none"
+        style={{
+          background: `linear-gradient(135deg, ${color}55 0%, #0D1628 100%)`,
+        }}
+      >
+        {getChannelInitials(name)}
+      </div>
+    );
+  }
+);
+
+interface MovistarChannelCardProps {
+  channel: ResolvedChannel;
+  currentProgram?: EpgProgram;
+  progressPct: number;
+  isFavorite: boolean;
+  isLastWatched: boolean;
+  onPlay: (channel: ResolvedChannel) => void;
+  onToggleFavorite: (channelId: string) => void;
+  compact?: boolean;
+}
+
+const MovistarChannelCard: React.FC<MovistarChannelCardProps> = React.memo(
+  ({
+    channel,
+    currentProgram,
+    progressPct,
+    isFavorite,
+    isLastWatched,
+    onPlay,
+    onToggleFavorite,
+    compact = false,
+  }) => {
+    return (
+      <div
+        role="button"
+        tabIndex={0}
+        data-focusable="true"
+        onClick={() => onPlay(channel)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onPlay(channel);
+          }
+        }}
+        className={`group flex flex-col rounded-2xl overflow-hidden bg-[#0C1322] border transition-all duration-200 cursor-pointer text-left focus:outline-none focus:ring-2 focus:ring-[#0099FF] ${
+          isLastWatched
+            ? 'border-[#0099FF]/70 shadow-lg shadow-[#0099FF]/10'
+            : 'border-white/[0.08] hover:border-white/25 hover:bg-[#111B30]'
+        } ${compact ? 'w-[220px] sm:w-[258px] shrink-0 snap-start' : 'w-full'}`}
+      >
+        {/* 16:9 Visual Broadcast Stage with Centered Channel Logo */}
+        <div
+          className="relative aspect-video w-full flex items-center justify-center overflow-hidden bg-[#080E1B]"
+          style={{
+            background: `radial-gradient(circle at 50% 42%, ${channel.logoColor}28 0%, #0A1222 58%, #060A13 100%)`,
+          }}
+        >
+          <ChannelStageLogo
+            name={channel.effectiveName}
+            logo={channel.logo}
+            color={channel.logoColor}
+          />
+
+          {/* Top-left crisp Dial number */}
+          <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[#060A13]/80 backdrop-blur-sm border border-white/10">
+            <span className="font-mono text-[11px] font-bold text-[#38BDF8] tabular-nums">
+              {String(channel.effectiveNumber).padStart(2, '0')}
+            </span>
+            {channel.quality && channel.quality !== 'Desconocida' && (
+              <>
+                <span className="text-slate-600 text-[10px]">·</span>
+                <span className="font-mono text-[10px] font-semibold text-slate-300">
+                  {channel.quality}
+                </span>
+              </>
+            )}
+          </div>
+
+          {/* Top-right 1-tap Favorite Star (≥40px touch target) */}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleFavorite(channel.id);
+            }}
+            aria-label={
+              isFavorite
+                ? `Quitar ${channel.effectiveName} de favoritos`
+                : `Guardar ${channel.effectiveName} en favoritos`
+            }
+            className={`absolute top-1.5 right-1.5 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
+              isFavorite
+                ? 'bg-amber-400/20 text-amber-300 hover:bg-amber-400/30'
+                : 'bg-[#060A13]/55 text-slate-400 hover:text-amber-300 hover:bg-[#060A13]/85'
+            }`}
+          >
+            <Star className={`w-4 h-4 ${isFavorite ? 'fill-current' : ''}`} />
+          </button>
+
+          {/* Subtle Hover Play Overlay */}
+          <div className="absolute inset-0 bg-[#060A13]/35 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center pointer-events-none">
+            <div className="w-12 h-12 rounded-full bg-[#0099FF] text-[#060A13] flex items-center justify-center shadow-2xl">
+              <Play className="w-5 h-5 fill-current ml-0.5" />
+            </div>
+          </div>
+
+          {/* Flush Movistar Plus+ Azure Live Progress Bar */}
+          <div className="absolute bottom-0 inset-x-0 h-[3px] bg-white/15">
+            <div
+              className="h-full bg-[#0099FF]"
+              style={{ width: `${currentProgram ? progressPct : isLastWatched ? 100 : 28}%` }}
+            />
+          </div>
+        </div>
+
+        {/* Clean 2-Line Broadcast Footer */}
+        <div className="px-3.5 py-2.5 space-y-0.5">
+          <div className="font-display text-sm font-bold text-white truncate">
+            {currentProgram ? currentProgram.title : channel.effectiveName}
+          </div>
+          <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
+            <span className="truncate">
+              {currentProgram ? channel.effectiveName : channel.effectiveGroup}
+            </span>
+            {currentProgram ? (
+              <span className="font-mono text-[11px] text-slate-400 tabular-nums shrink-0">
+                {formatClockTime(currentProgram.startTime)}–{formatClockTime(currentProgram.endTime)}
+              </span>
+            ) : (
+              <span className="text-[10px] font-bold tracking-wider uppercase text-[#38BDF8] shrink-0">
+                DIRECTO
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+);
+
+interface GroupRowSectionProps {
+  title: string;
+  count: number;
+  channels: ResolvedChannel[];
+  iconElement: React.ReactNode;
+  iconBgClass: string;
+  onSeeAll: () => void;
+  getCurrentProgram: (ch: LiveChannel) => { current?: EpgProgram; pct: number };
+  allFavoriteChannelIds: ReadonlySet<string>;
+  lastChannelId?: string;
+  onPlay: (ch: ResolvedChannel) => void;
+  onToggleFavorite: (channelId: string) => void;
+}
+
+const MovistarGroupRow: React.FC<GroupRowSectionProps> = React.memo(
+  ({
+    title,
+    count,
+    channels,
+    iconElement,
+    iconBgClass,
+    onSeeAll,
+    getCurrentProgram,
+    allFavoriteChannelIds,
+    lastChannelId,
+    onPlay,
+    onToggleFavorite,
+  }) => {
+    const rowRef = useRef<HTMLDivElement | null>(null);
+
+    const scrollRow = (delta: number) => {
+      rowRef.current?.scrollBy({ left: delta, behavior: 'smooth' });
+    };
+
+    return (
+      <section className="space-y-3" aria-label={title}>
+        {/* Group Header with Icon + Name + Count + Ver todos */}
+        <div className="flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={onSeeAll}
+            className="flex items-center gap-3 min-w-0 group/hdr text-left cursor-pointer"
+          >
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center border border-white/10 shrink-0 ${iconBgClass}`}
+            >
+              {iconElement}
+            </div>
+            <div className="min-w-0">
+              <h2 className="font-display text-base sm:text-lg font-extrabold text-white group-hover/hdr:text-[#38BDF8] transition-colors truncate">
+                {title}
+              </h2>
+              <div className="text-xs text-slate-400 font-mono tabular-nums">
+                {count.toLocaleString('es-ES')} {count === 1 ? 'canal' : 'canales'}
+              </div>
+            </div>
+          </button>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => scrollRow(-560)}
+              aria-label={`Desplazar ${title} a la izquierda`}
+              className="hidden md:flex min-h-[36px] min-w-[36px] items-center justify-center rounded-xl bg-[#0C1322] border border-white/10 text-slate-400 hover:text-white cursor-pointer"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => scrollRow(560)}
+              aria-label={`Desplazar ${title} a la derecha`}
+              className="hidden md:flex min-h-[36px] min-w-[36px] items-center justify-center rounded-xl bg-[#0C1322] border border-white/10 text-slate-400 hover:text-white cursor-pointer"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onSeeAll}
+              className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-[#0099FF]/20 border border-white/10 text-xs font-semibold text-slate-200 hover:text-white transition-colors cursor-pointer"
+            >
+              <span>Ver todos</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Horizontal Visual Row of 16:9 Broadcast Channel Cards */}
+        <div
+          ref={rowRef}
+          className="flex items-stretch gap-3 sm:gap-3.5 overflow-x-auto no-scrollbar pb-1 snap-x snap-mandatory"
+        >
+          {channels.slice(0, MAX_CARDS_PER_ROW).map((ch) => {
+            const { current, pct } = getCurrentProgram(ch);
+            return (
+              <MovistarChannelCard
+                key={ch.id}
+                channel={ch}
+                currentProgram={current}
+                progressPct={pct}
+                isFavorite={allFavoriteChannelIds.has(ch.id)}
+                isLastWatched={lastChannelId === ch.id}
+                onPlay={onPlay}
+                onToggleFavorite={onToggleFavorite}
+                compact
+              />
+            );
+          })}
+
+          {count > MAX_CARDS_PER_ROW && (
+            <button
+              type="button"
+              onClick={onSeeAll}
+              className="w-[156px] shrink-0 snap-start rounded-2xl bg-[#0C1322] hover:bg-[#131F36] border border-white/10 hover:border-[#0099FF]/50 flex flex-col items-center justify-center gap-2 p-4 text-center transition-colors cursor-pointer"
+            >
+              <div className="w-11 h-11 rounded-full bg-[#0099FF]/15 text-[#38BDF8] flex items-center justify-center">
+                <ChevronRight className="w-5 h-5" />
+              </div>
+              <span className="font-display text-xs font-bold text-white">
+                Ver +{count - MAX_CARDS_PER_ROW}
+              </span>
+              <span className="text-[11px] text-slate-400">en {title}</span>
+            </button>
+          )}
+        </div>
+      </section>
+    );
+  }
+);
 
 export const LiveTvView: React.FC<LiveTvViewProps> = ({
   onOpenFullscreen,
@@ -52,6 +397,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   initialChannelId,
   initialSourceId,
   onOpenAddPlaylist,
+  onOpenGroupFilters,
   onRequestPinUnlock,
 }) => {
   const {
@@ -59,11 +405,8 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
     liveChannels,
     allGroups,
     epgByChannel,
-    previousChannel,
     recordChannelWatch,
     toggleFavoriteChannel,
-    createFavoriteList,
-    updateChannelCustomization,
   } = useMediaStore();
 
   const { isTv, isMobile } = usePlatform();
@@ -76,17 +419,11 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [visibleGridCount, setVisibleGridCount] = useState(GRID_PAGE_SIZE);
-  const [previewChannelId, setPreviewChannelId] = useState<string>(
-    initialChannelId || state.lastChannelId || liveChannels[0]?.id || ''
-  );
-  const [previewMuted, setPreviewMuted] = useState(true);
+  const [visibleRowGroupsCount, setVisibleRowGroupsCount] = useState(ROW_GROUPS_PAGE_SIZE);
   const [showManager, setShowManager] = useState(false);
-  const [managerInitialTab, setManagerInitialTab] = useState<'groups' | 'channels' | 'favorites' | 'playlists'>('groups');
-  const [favMenuChannelId, setFavMenuChannelId] = useState<string | null>(null);
-  const [quickFavListName, setQuickFavListName] = useState('');
+  const [managerInitialTab, setManagerInitialTab] = useState<'groups' | 'channels' | 'favorites' | 'playlists'>('favorites');
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [timelineScrollLeft, setTimelineScrollLeft] = useState(0);
-  const [showPreviewBanner, setShowPreviewBanner] = useState(true);
 
   const [multiSlots, setMultiSlots] = useState<string[]>(() => {
     const ids = liveChannels.slice(0, 4).map((c) => c.id);
@@ -109,7 +446,6 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
 
   useEffect(() => {
     if (initialChannelId) {
-      setPreviewChannelId(initialChannelId);
       setMultiSlots((prev) => [initialChannelId, ...prev.filter((id) => id !== initialChannelId)].slice(0, 4));
     }
   }, [initialChannelId]);
@@ -131,9 +467,9 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
     return () => window.clearTimeout(timer);
   }, [searchQuery]);
 
-  // Reset pagination whenever category/source/search changes
   useEffect(() => {
     setVisibleGridCount(GRID_PAGE_SIZE);
+    setVisibleRowGroupsCount(ROW_GROUPS_PAGE_SIZE);
   }, [selectedCategory, selectedSourceId, debouncedQuery]);
 
   const activeIptvPlaylists = useMemo(() => {
@@ -161,10 +497,12 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
     return liveChannels.filter((c) => c.sourceId === selectedSourceId);
   }, [liveChannels, selectedSourceId]);
 
-  const sourceGroupCounts = useMemo(() => {
-    const map = new Map<string, number>();
+  const channelsByGroupMap = useMemo(() => {
+    const map = new Map<string, ResolvedChannel[]>();
     for (const ch of sourceScopedChannels) {
-      map.set(ch.effectiveGroup, (map.get(ch.effectiveGroup) || 0) + 1);
+      const list = map.get(ch.effectiveGroup);
+      if (list) list.push(ch);
+      else map.set(ch.effectiveGroup, [ch]);
     }
     return map;
   }, [sourceScopedChannels]);
@@ -175,18 +513,27 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
     return allGroups
       .filter((g) => {
         if (g.hidden) return false;
-        const countInSource = sourceGroupCounts.get(g.name) || 0;
-        if (selectedSourceId !== 'ALL' && countInSource === 0) return false;
-        if (state.settings.hideEmptyGroups && countInSource === 0) return false;
+        const countInSource = channelsByGroupMap.get(g.name)?.length || 0;
+        if (countInSource === 0) return false;
         return true;
       })
       .map((g) => ({
         ...g,
-        count: sourceGroupCounts.get(g.name) || 0,
+        count: channelsByGroupMap.get(g.name)?.length || 0,
       }));
-  }, [allGroups, sourceGroupCounts, selectedSourceId, state.settings.hideEmptyGroups]);
+  }, [allGroups, channelsByGroupMap]);
 
-  // Precompute favorite channel membership sets for O(1) lookups across thousands of channels
+  // Ensure selectedCategory stays valid if a group gets hidden from Settings
+  useEffect(() => {
+    if (
+      selectedCategory !== 'ALL' &&
+      !selectedCategory.startsWith('FAV:') &&
+      !visibleGroups.some((g) => g.name === selectedCategory)
+    ) {
+      setSelectedCategory('ALL');
+    }
+  }, [selectedCategory, visibleGroups]);
+
   const primaryFavList = state.favoriteChannelLists[0];
   const allFavoriteChannelIds = useMemo(() => {
     const s = new Set<string>();
@@ -210,6 +557,16 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
     [state.favoriteChannelLists, activeChannelIdSet]
   );
 
+  const allFavoriteChannels = useMemo(
+    () => sourceScopedChannels.filter((c) => allFavoriteChannelIds.has(c.id)),
+    [sourceScopedChannels, allFavoriteChannelIds]
+  );
+
+  const lastWatchedChannel = useMemo(() => {
+    if (!state.lastChannelId) return undefined;
+    return sourceScopedChannels.find((c) => c.id === state.lastChannelId);
+  }, [sourceScopedChannels, state.lastChannelId]);
+
   const filteredChannels = useMemo(() => {
     let base = sourceScopedChannels;
 
@@ -219,7 +576,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
       const favSet = new Set(favList?.channelIds || []);
       base = base.filter((c) => favSet.has(c.id));
     } else if (selectedCategory !== 'ALL') {
-      base = base.filter((c) => c.effectiveGroup === selectedCategory);
+      base = channelsByGroupMap.get(selectedCategory) || [];
     }
 
     if (debouncedQuery) {
@@ -237,54 +594,34 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
     }
 
     return base;
-  }, [sourceScopedChannels, selectedCategory, state.favoriteChannelLists, debouncedQuery, epgByChannel]);
-
-  const previewChannel: ResolvedChannel | undefined = useMemo(() => {
-    return (
-      liveChannels.find((c) => c.id === previewChannelId) ||
-      filteredChannels[0] ||
-      liveChannels[0]
-    );
-  }, [liveChannels, previewChannelId, filteredChannels]);
-
-  useEffect(() => {
-    if (previewChannel && previewChannel.id !== previewChannelId) {
-      setPreviewChannelId(previewChannel.id);
-    }
-  }, [previewChannel, previewChannelId]);
+  }, [
+    sourceScopedChannels,
+    selectedCategory,
+    state.favoriteChannelLists,
+    channelsByGroupMap,
+    debouncedQuery,
+    epgByChannel,
+  ]);
 
   const getChannelPrograms = (ch: LiveChannel): EpgProgram[] =>
     epgByChannel.get(ch.epgId || '') || epgByChannel.get(ch.id) || [];
 
-  const getCurrentAndNext = (ch: LiveChannel) => {
+  const getCurrentProgramWithProgress = (ch: LiveChannel) => {
     const list = getChannelPrograms(ch);
     const current = list.find((p) => p.startTime <= nowMs && p.endTime > nowMs);
-    const next = list.find((p) => p.startTime >= (current?.endTime || nowMs));
-    return { current, next };
+    if (!current) return { current: undefined, pct: 0 };
+    const total = Math.max(1, current.endTime - current.startTime);
+    const pct = Math.min(100, Math.max(4, Math.round(((nowMs - current.startTime) / total) * 100)));
+    return { current, pct };
   };
 
-  const previewInfo = previewChannel ? getCurrentAndNext(previewChannel) : { current: undefined, next: undefined };
-
-  const previewProgressPct = useMemo(() => {
-    if (!previewInfo.current) return 0;
-    const total = Math.max(1, previewInfo.current.endTime - previewInfo.current.startTime);
-    return Math.min(100, Math.max(4, Math.round(((nowMs - previewInfo.current.startTime) / total) * 100)));
-  }, [previewInfo.current, nowMs]);
-
-  const handleSelectChannel = (ch: ResolvedChannel, openFullscreenDirect = false) => {
-    setPreviewChannelId(ch.id);
+  const handlePlayChannelDirect = (ch: ResolvedChannel) => {
     recordChannelWatch(ch.id);
-    if (openFullscreenDirect) {
-      onOpenFullscreen(ch);
-    }
+    onOpenFullscreen(ch);
   };
 
-  const handleZapPreview = (delta: number) => {
-    const pool = filteredChannels.length > 0 ? filteredChannels : liveChannels;
-    if (pool.length === 0) return;
-    const idx = pool.findIndex((c) => c.id === previewChannel?.id);
-    const next = pool[(idx + delta + pool.length) % pool.length];
-    if (next) handleSelectChannel(next, false);
+  const handleToggleFav = (channelId: string) => {
+    toggleFavoriteChannel(channelId, primaryFavList?.id);
   };
 
   const openManagerTab = (tab: 'groups' | 'channels' | 'favorites' | 'playlists') => {
@@ -293,9 +630,17 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
       setShowManager(true);
     };
     if (onRequestPinUnlock) {
-      onRequestPinUnlock(launch, 'Filtrar países y canales');
+      onRequestPinUnlock(launch, 'Gestionar canales y favoritos');
     } else {
       launch();
+    }
+  };
+
+  const handleOpenCountryFilter = () => {
+    if (onOpenGroupFilters) {
+      onOpenGroupFilters();
+    } else {
+      openManagerTab('groups');
     }
   };
 
@@ -353,283 +698,25 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
     return slots;
   }, [activeMultiCount, multiSlots, liveChannels]);
 
-  const isPreviewFav = previewChannel ? allFavoriteChannelIds.has(previewChannel.id) : false;
+  const showGroupedShowcase =
+    viewMode === 'movistar' && selectedCategory === 'ALL' && !debouncedQuery && visibleGroups.length > 0;
+
+  const selectedGroupHeaderVisual =
+    selectedCategory !== 'ALL' && !selectedCategory.startsWith('FAV:')
+      ? getGroupVisual(selectedCategory)
+      : null;
 
   return (
     <div
-      className={`min-h-screen bg-[#060910] pb-24 sm:pb-16 ${isMobile ? 'pt-14' : 'pt-20'} ${
+      className={`min-h-screen bg-[#060A13] pb-24 sm:pb-16 ${isMobile ? 'pt-14' : 'pt-20'} ${
         isTv ? 'px-10' : 'px-3 sm:px-6 lg:px-10'
       }`}
     >
-      <div className="max-w-[1600px] mx-auto space-y-5">
-        {/* ================= MOVISTAR PLUS+ TOP LIVE HERO STAGE ================= */}
-        {previewChannel && viewMode !== 'multi2' && viewMode !== 'multi4' && showPreviewBanner && (
-          <section
-            aria-label="Emisión en directo seleccionada"
-            className="rounded-2xl overflow-hidden bg-[#0B111E] border border-white/[0.08] shadow-2xl"
-          >
-            <div className="grid grid-cols-1 lg:grid-cols-12">
-              {/* Live 16:9 Broadcast Preview */}
-              <div
-                onClick={() => onOpenFullscreen(previewChannel)}
-                className="lg:col-span-5 xl:col-span-5 relative aspect-video bg-black cursor-pointer group overflow-hidden"
-              >
-                <HlsVideo
-                  src={previewChannel.streamUrl}
-                  format={previewChannel.format}
-                  autoPlay
-                  muted={previewMuted}
-                  loop
-                  aspectMode="cover"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-[#060910]/90 via-transparent to-[#060910]/35 pointer-events-none" />
-
-                {/* Top-left subtle live broadcast tag */}
-                <div className="absolute top-3 left-3 flex items-center gap-2 text-[11px] font-bold tracking-wider uppercase text-white bg-[#060910]/75 backdrop-blur-md px-2.5 py-1 rounded-md border border-white/10">
-                  <span className="text-[#0099FF]">EN DIRECTO</span>
-                  <span className="text-slate-500">·</span>
-                  <span className="font-mono tabular-nums text-slate-200">
-                    {String(previewChannel.effectiveNumber).padStart(2, '0')}
-                  </span>
-                </div>
-
-                {/* Top-right mute toggle */}
-                <div className="absolute top-3 right-3 flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setPreviewMuted((m) => !m);
-                    }}
-                    aria-label={previewMuted ? 'Activar audio' : 'Silenciar vista previa'}
-                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-[#060910]/75 hover:bg-[#060910] text-white border border-white/15 backdrop-blur-md cursor-pointer"
-                  >
-                    {previewMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-                  </button>
-                </div>
-
-                {/* Hover play indicator */}
-                <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
-                  <div className="w-14 h-14 rounded-full bg-[#0099FF] text-[#060910] flex items-center justify-center shadow-2xl">
-                    <Play className="w-6 h-6 fill-current ml-0.5" />
-                  </div>
-                </div>
-              </div>
-
-              {/* Right Movistar Plus+ Broadcast Metadata & Primary Actions */}
-              <div className="lg:col-span-7 xl:col-span-7 p-4 sm:p-6 flex flex-col justify-between gap-4">
-                <div className="space-y-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-center gap-3.5 min-w-0">
-                      <ChannelLogo
-                        name={previewChannel.effectiveName}
-                        logo={previewChannel.logo}
-                        color={previewChannel.logoColor}
-                        size="lg"
-                      />
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 text-xs text-slate-400">
-                          <span className="font-mono font-bold text-[#0099FF] tabular-nums">
-                            DIAL {String(previewChannel.effectiveNumber).padStart(2, '0')}
-                          </span>
-                          <span>·</span>
-                          <span className="truncate">{previewChannel.effectiveGroup}</span>
-                          <span>·</span>
-                          <span className="font-mono text-slate-300">{previewChannel.quality}</span>
-                        </div>
-                        <h1 className="font-display text-xl sm:text-2xl font-extrabold text-white tracking-tight truncate mt-0.5">
-                          {previewChannel.effectiveName}
-                        </h1>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => setShowPreviewBanner(false)}
-                      className="text-xs text-slate-400 hover:text-white px-2.5 py-1.5 rounded-lg hover:bg-white/[0.06] shrink-0 cursor-pointer"
-                    >
-                      Ocultar visor
-                    </button>
-                  </div>
-
-                  {/* Current & Next Program + Movistar Azure Live Progress Bar */}
-                  <div className="space-y-2 pt-1">
-                    <div className="flex flex-wrap items-baseline justify-between gap-2">
-                      <p className="text-sm sm:text-base font-semibold text-white">
-                        {previewInfo.current?.title || 'Emisión en directo continua'}
-                      </p>
-                      {previewInfo.current && (
-                        <span className="text-xs font-mono text-slate-400 tabular-nums">
-                          {formatClockTime(previewInfo.current.startTime)} – {formatClockTime(previewInfo.current.endTime)}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
-                      <div
-                        className="h-full bg-[#0099FF] rounded-full transition-all duration-500"
-                        style={{ width: `${previewInfo.current ? previewProgressPct : 100}%` }}
-                      />
-                    </div>
-
-                    {previewInfo.next && (
-                      <div className="flex items-center gap-2 text-xs text-slate-400">
-                        <Clock className="w-3.5 h-3.5 text-[#0099FF] shrink-0" />
-                        <span className="truncate">
-                          A continuación ({formatClockTime(previewInfo.next.startTime)}):{' '}
-                          <span className="text-slate-200 font-medium">{previewInfo.next.title}</span>
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Action Strip */}
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <button
-                    type="button"
-                    data-focusable="true"
-                    onClick={() => onOpenFullscreen(previewChannel)}
-                    className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#0099FF] hover:bg-[#38BDF8] text-[#060910] text-sm font-bold transition-colors cursor-pointer"
-                  >
-                    <Maximize2 className="w-4 h-4" />
-                    <span>Ver en directo</span>
-                  </button>
-
-                  {/* 1-tap Favorite Star + Multi-List Picker */}
-                  <div className="relative flex items-center">
-                    <button
-                      type="button"
-                      onClick={() => toggleFavoriteChannel(previewChannel.id, primaryFavList?.id)}
-                      aria-label={isPreviewFav ? 'Quitar de favoritos' : 'Guardar en favoritos'}
-                      className={`min-h-[44px] inline-flex items-center gap-2 px-3.5 py-2 rounded-l-xl border text-xs font-semibold transition-colors cursor-pointer ${
-                        isPreviewFav
-                          ? 'bg-amber-500/20 border-amber-400/45 text-amber-200'
-                          : 'bg-white/[0.06] border-white/10 text-slate-200 hover:bg-white/[0.12]'
-                      }`}
-                    >
-                      <Star className={`w-4 h-4 ${isPreviewFav ? 'fill-current' : ''}`} />
-                      <span>{isPreviewFav ? 'En Favoritos' : 'Favorito'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Elegir lista de favoritos"
-                      onClick={() =>
-                        setFavMenuChannelId((prev) =>
-                          prev === previewChannel.id ? null : previewChannel.id
-                        )
-                      }
-                      className={`min-h-[44px] px-2.5 py-2 rounded-r-xl border-y border-r text-xs cursor-pointer ${
-                        isPreviewFav
-                          ? 'bg-amber-500/20 border-amber-400/45 text-amber-200 hover:bg-amber-500/30'
-                          : 'bg-white/[0.06] border-white/10 text-slate-300 hover:bg-white/[0.12]'
-                      }`}
-                    >
-                      <ChevronDown className="w-4 h-4" />
-                    </button>
-
-                    {favMenuChannelId === previewChannel.id && (
-                      <div className="absolute left-0 top-12 z-40 w-64 rounded-2xl bg-[#0D1526] border border-white/15 shadow-2xl p-2.5 space-y-1.5">
-                        <div className="px-2 py-1 text-[11px] font-semibold text-slate-400">
-                          Guardar en listas de favoritos
-                        </div>
-                        {state.favoriteChannelLists.map((fav) => {
-                          const checked = fav.channelIds.includes(previewChannel.id);
-                          return (
-                            <button
-                              key={fav.id}
-                              type="button"
-                              onClick={() => toggleFavoriteChannel(previewChannel.id, fav.id)}
-                              className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-xs cursor-pointer ${
-                                checked
-                                  ? 'bg-amber-500/15 text-amber-200 font-semibold'
-                                  : 'text-slate-200 hover:bg-white/10'
-                              }`}
-                            >
-                              <span className="truncate">{fav.name}</span>
-                              <Star className={`w-3.5 h-3.5 shrink-0 ${checked ? 'fill-current text-amber-400' : 'text-slate-500'}`} />
-                            </button>
-                          );
-                        })}
-                        <form
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            if (!quickFavListName.trim()) return;
-                            createFavoriteList(quickFavListName);
-                            setQuickFavListName('');
-                          }}
-                          className="pt-1.5 border-t border-white/10 flex gap-1.5"
-                        >
-                          <input
-                            type="text"
-                            value={quickFavListName}
-                            onChange={(e) => setQuickFavListName(e.target.value)}
-                            placeholder="Nueva lista..."
-                            className="flex-1 min-w-0 bg-[#060910] border border-white/15 rounded-lg px-2 py-1.5 text-xs text-white"
-                          />
-                          <button
-                            type="submit"
-                            className="px-2.5 py-1.5 rounded-lg bg-[#0099FF] text-[#060910] text-xs font-bold cursor-pointer"
-                          >
-                            +
-                          </button>
-                        </form>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Zapping CH- / CH+ / Último */}
-                  <div className="flex items-center gap-1 bg-white/[0.04] border border-white/10 rounded-xl p-1">
-                    <button
-                      type="button"
-                      onClick={() => handleZapPreview(-1)}
-                      aria-label="Canal anterior"
-                      className="min-h-[36px] px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-slate-200 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <ChevronDown className="w-4 h-4" />
-                      <span>CH-</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleZapPreview(1)}
-                      aria-label="Canal siguiente"
-                      className="min-h-[36px] px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-slate-200 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <ChevronUp className="w-4 h-4" />
-                      <span>CH+</span>
-                    </button>
-                    {previousChannel && (
-                      <button
-                        type="button"
-                        onClick={() => handleSelectChannel(previousChannel)}
-                        title={`Volver a ${previousChannel.effectiveName}`}
-                        className="min-h-[36px] px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-[#0099FF] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <ArrowLeftRight className="w-3.5 h-3.5" />
-                        <span className="hidden sm:inline">Último</span>
-                      </button>
-                    )}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => updateChannelCustomization(previewChannel.id, { hidden: true })}
-                    title="Ocultar este canal del listado"
-                    className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-rose-500/20 text-slate-400 hover:text-rose-200 text-xs font-medium transition-colors cursor-pointer ml-auto"
-                  >
-                    <EyeOff className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Ocultar canal</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          </section>
-        )}
-
-        {/* ================= TOOLBAR: SEARCH, COUNTRY/GROUP FILTER, VIEW MODES ================= */}
-        <section className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-          {/* Left: Search + Prominent TiviMate Country/Group Filter Trigger */}
-          <div className="flex flex-wrap items-center gap-2 flex-1">
+      <div className="max-w-[1600px] mx-auto space-y-6">
+        {/* ================= MOVISTAR PLUS+ COMPACT HEADER & CONTROLS ================= */}
+        <header className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 flex-1">
+            {/* Search Box */}
             <div className="relative flex-1 min-w-[200px] max-w-md">
               <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
@@ -638,42 +725,53 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Buscar canal, dial o programa..."
                 aria-label="Buscar canales de TV en directo"
-                className="w-full min-h-[44px] bg-[#0B111E] border border-white/12 rounded-xl pl-10 pr-3.5 py-2 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#0099FF]"
+                className="w-full min-h-[44px] bg-[#0C1322] border border-white/12 rounded-xl pl-10 pr-3.5 py-2 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#0099FF]"
               />
             </div>
 
+            {/* Settings Country & Group Filter Shortcut */}
             <button
               type="button"
               data-testid="open-country-filter-btn"
-              onClick={() => openManagerTab('groups')}
+              onClick={handleOpenCountryFilter}
               className={`min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
                 hiddenGroupsCount > 0
                   ? 'bg-[#0099FF]/15 border-[#0099FF]/45 text-sky-100 hover:bg-[#0099FF]/25'
-                  : 'bg-[#0B111E] border-white/12 text-white hover:bg-white/10'
+                  : 'bg-[#0C1322] border-white/12 text-white hover:bg-white/10'
               }`}
             >
               <Filter className="w-4 h-4 text-[#0099FF]" />
               <span>Filtrar países y grupos</span>
               {hiddenGroupsCount > 0 && (
-                <span className="font-mono text-[11px] text-[#0099FF] tabular-nums">
+                <span className="font-mono text-[11px] text-[#38BDF8] tabular-nums">
                   · {hiddenGroupsCount} ocultos
                 </span>
               )}
             </button>
 
-            {!showPreviewBanner && previewChannel && viewMode !== 'multi2' && viewMode !== 'multi4' && (
+            {/* Quick Resume Last Channel Strip (Compact, Non-Intrusive) */}
+            {lastWatchedChannel && viewMode === 'movistar' && (
               <button
                 type="button"
-                onClick={() => setShowPreviewBanner(true)}
-                className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0B111E] border border-white/12 text-xs font-semibold text-slate-200 hover:text-white cursor-pointer"
+                onClick={() => handlePlayChannelDirect(lastWatchedChannel)}
+                className="min-h-[44px] inline-flex items-center gap-2.5 pl-2.5 pr-3.5 py-1.5 rounded-xl bg-[#0C1322] hover:bg-[#131F36] border border-[#0099FF]/35 text-left transition-colors cursor-pointer max-w-xs"
               >
-                <Tv className="w-4 h-4 text-[#0099FF]" />
-                <span>Mostrar visor</span>
+                <div className="w-7 h-7 rounded-lg bg-[#0099FF] text-[#060A13] flex items-center justify-center shrink-0">
+                  <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-[#38BDF8]">
+                    Último canal
+                  </div>
+                  <div className="text-xs font-bold text-white truncate">
+                    {lastWatchedChannel.effectiveName}
+                  </div>
+                </div>
               </button>
             )}
           </div>
 
-          {/* Right: Playlist switcher + View Mode Switcher (Movistar+ / Guía EPG / Multipantalla) */}
+          {/* Right: Playlist Switcher + View Modes (Canales / Guía TV / 2× / 4×) */}
           <div className="flex flex-wrap items-center gap-2">
             {activeIptvPlaylists.length > 1 && (
               <select
@@ -683,7 +781,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                   setSelectedSourceId(e.target.value);
                   setSelectedCategory('ALL');
                 }}
-                className="min-h-[44px] bg-[#0B111E] border border-white/12 rounded-xl px-3 py-2 text-xs font-semibold text-white"
+                className="min-h-[44px] bg-[#0C1322] border border-white/12 rounded-xl px-3 py-2 text-xs font-semibold text-white"
               >
                 <option value="ALL">Todas las listas ({liveChannels.length})</option>
                 {activeIptvPlaylists.map((pl) => (
@@ -694,25 +792,25 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
               </select>
             )}
 
-            <div className="flex items-center gap-1 bg-[#0B111E] p-1 rounded-xl border border-white/10">
+            <div className="flex items-center gap-1 bg-[#0C1322] p-1 rounded-xl border border-white/10">
               <button
                 type="button"
                 onClick={() => setViewMode('movistar')}
                 className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                   viewMode === 'movistar'
-                    ? 'bg-[#0099FF] text-[#060910]'
+                    ? 'bg-[#0099FF] text-[#060A13]'
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
                 <LayoutGrid className="w-3.5 h-3.5" />
-                <span>En Directo</span>
+                <span>Canales</span>
               </button>
               <button
                 type="button"
                 onClick={() => setViewMode('epg')}
                 className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                   viewMode === 'epg'
-                    ? 'bg-[#0099FF] text-[#060910]'
+                    ? 'bg-[#0099FF] text-[#060A13]'
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
@@ -725,7 +823,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                 title="Multipantalla 2 canales"
                 className={`min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                   viewMode === 'multi2'
-                    ? 'bg-[#0099FF] text-[#060910]'
+                    ? 'bg-[#0099FF] text-[#060A13]'
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
@@ -738,7 +836,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                 title="Multipantalla 4 canales"
                 className={`min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                   viewMode === 'multi4'
-                    ? 'bg-[#0099FF] text-[#060910]'
+                    ? 'bg-[#0099FF] text-[#060A13]'
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
@@ -758,127 +856,270 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
               </button>
             )}
           </div>
-        </section>
+        </header>
 
-        {/* ================= MOVISTAR PLUS+ HORIZONTAL FAVORITES & GROUPS RIBBON (MOBILE + DESKTOP) ================= */}
+        {/* ================= MOVISTAR PLUS+ VISUAL GROUP ICON CARDS RAIL ================= */}
         {viewMode !== 'multi2' && viewMode !== 'multi4' && (
-          <section aria-label="Favoritos y categorías de TV" className="relative flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => scrollCategories(-320)}
-              aria-label="Desplazar categorías a la izquierda"
-              className="hidden md:flex min-h-[40px] min-w-[36px] items-center justify-center rounded-xl bg-[#0B111E] border border-white/10 text-slate-300 hover:text-white cursor-pointer shrink-0"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-
-            <div
-              ref={categoryStripRef}
-              className="flex-1 flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5"
-            >
-              {/* All Channels */}
-              <button
-                type="button"
-                onClick={() => setSelectedCategory('ALL')}
-                className={`min-h-[42px] px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-colors shrink-0 cursor-pointer border ${
-                  selectedCategory === 'ALL'
-                    ? 'bg-[#0099FF] border-[#0099FF] text-[#060910]'
-                    : 'bg-[#0B111E] border-white/10 text-slate-200 hover:border-white/25'
-                }`}
-              >
-                Todos · <span className="font-mono tabular-nums">{sourceScopedChannels.length}</span>
-              </button>
-
-              {/* Favorites Lists (Always visible on both Mobile & Desktop!) */}
-              {favListsWithCounts.map((fav) => {
-                const key = `FAV:${fav.id}`;
-                const active = selectedCategory === key;
-                return (
-                  <button
-                    key={fav.id}
-                    type="button"
-                    data-testid={`fav-tab-${fav.id}`}
-                    onClick={() => setSelectedCategory(key)}
-                    className={`min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-colors shrink-0 cursor-pointer border ${
-                      active
-                        ? 'bg-amber-400 border-amber-400 text-[#060910]'
-                        : 'bg-[#0B111E] border-amber-400/30 text-amber-200 hover:bg-amber-500/15'
-                    }`}
-                  >
-                    <Star className={`w-3.5 h-3.5 ${active ? 'fill-current' : 'fill-amber-400 text-amber-400'}`} />
-                    <span>{fav.name}</span>
-                    <span className="font-mono tabular-nums opacity-80">{fav.activeCount}</span>
-                  </button>
-                );
-              })}
-
-              {/* Manage Favorites quick trigger */}
+          <section aria-label="Grupos de TV con iconos" className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-slate-400">
+                Categorías y favoritos · <span className="font-mono text-slate-300 tabular-nums">{visibleGroups.length}</span> grupos activos
+              </div>
               <button
                 type="button"
                 onClick={() => openManagerTab('favorites')}
-                title="Crear o gestionar listas de favoritos"
-                className="min-h-[42px] inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#0B111E] border border-dashed border-white/20 text-xs font-medium text-slate-400 hover:text-white hover:border-white/35 whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-white cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Lista fav.</span>
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>Diales y listas fav.</span>
               </button>
-
-              <div className="w-px h-6 bg-white/10 shrink-0 mx-0.5" aria-hidden="true" />
-
-              {/* Visible Channel Groups */}
-              {visibleGroups.map((g) => {
-                const active = selectedCategory === g.name;
-                return (
-                  <button
-                    key={g.key}
-                    type="button"
-                    onClick={() => setSelectedCategory(g.name)}
-                    className={`min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors shrink-0 cursor-pointer border ${
-                      active
-                        ? 'bg-white border-white text-[#060910]'
-                        : 'bg-[#0B111E] border-white/[0.08] text-slate-300 hover:text-white hover:border-white/20'
-                    }`}
-                  >
-                    <span>{g.name}</span>
-                    <span className={`ml-1.5 font-mono text-[11px] tabular-nums ${active ? 'text-[#060910]/70' : 'text-slate-500'}`}>
-                      {g.count}
-                    </span>
-                  </button>
-                );
-              })}
             </div>
 
-            <button
-              type="button"
-              onClick={() => scrollCategories(320)}
-              aria-label="Desplazar categorías a la derecha"
-              className="hidden md:flex min-h-[40px] min-w-[36px] items-center justify-center rounded-xl bg-[#0B111E] border border-white/10 text-slate-300 hover:text-white cursor-pointer shrink-0"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
+            <div className="relative flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => scrollCategories(-400)}
+                aria-label="Desplazar grupos a la izquierda"
+                className="hidden md:flex min-h-[64px] min-w-[36px] items-center justify-center rounded-2xl bg-[#0C1322] border border-white/10 text-slate-300 hover:text-white cursor-pointer shrink-0"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+
+              <div
+                ref={categoryStripRef}
+                className="flex-1 flex items-stretch gap-2.5 overflow-x-auto no-scrollbar py-0.5 snap-x"
+              >
+                {/* All Channels Tile */}
+                <button
+                  type="button"
+                  onClick={() => setSelectedCategory('ALL')}
+                  className={`min-h-[64px] min-w-[126px] px-3.5 py-2.5 rounded-2xl border flex items-center gap-3 text-left transition-all shrink-0 snap-start cursor-pointer ${
+                    selectedCategory === 'ALL'
+                      ? 'bg-[#0099FF] border-[#0099FF] text-[#060A13] shadow-lg shadow-[#0099FF]/20'
+                      : 'bg-[#0C1322] border-white/[0.08] text-white hover:border-white/25 hover:bg-[#111B30]'
+                  }`}
+                >
+                  <div
+                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                      selectedCategory === 'ALL'
+                        ? 'bg-[#060A13]/15 text-[#060A13]'
+                        : 'bg-[#0099FF]/15 text-[#38BDF8]'
+                    }`}
+                  >
+                    <Tv className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="font-display text-xs font-extrabold truncate">Todos</div>
+                    <div
+                      className={`font-mono text-[11px] tabular-nums ${
+                        selectedCategory === 'ALL' ? 'text-[#060A13]/75' : 'text-slate-400'
+                      }`}
+                    >
+                      {sourceScopedChannels.length.toLocaleString('es-ES')}
+                    </div>
+                  </div>
+                </button>
+
+                {/* Favorite Lists Tiles */}
+                {favListsWithCounts.map((fav) => {
+                  const key = `FAV:${fav.id}`;
+                  const active = selectedCategory === key;
+                  return (
+                    <button
+                      key={fav.id}
+                      type="button"
+                      data-testid={`fav-tab-${fav.id}`}
+                      onClick={() => setSelectedCategory(key)}
+                      className={`min-h-[64px] min-w-[144px] max-w-[200px] px-3.5 py-2.5 rounded-2xl border flex items-center gap-3 text-left transition-all shrink-0 snap-start cursor-pointer ${
+                        active
+                          ? 'bg-amber-400 border-amber-400 text-[#060A13] shadow-lg shadow-amber-400/20'
+                          : 'bg-[#0C1322] border-amber-400/25 text-white hover:border-amber-400/50 hover:bg-[#111B30]'
+                      }`}
+                    >
+                      <div
+                        className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                          active
+                            ? 'bg-[#060A13]/15 text-[#060A13]'
+                            : 'bg-amber-400/15 text-amber-300'
+                        }`}
+                      >
+                        <Star className="w-5 h-5 fill-current" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="font-display text-xs font-extrabold truncate">{fav.name}</div>
+                        <div
+                          className={`font-mono text-[11px] tabular-nums ${
+                            active ? 'text-[#060A13]/75' : 'text-amber-300/80'
+                          }`}
+                        >
+                          {fav.activeCount} fav.
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+
+                {/* Visible TV Groups with Distinct Category Icons */}
+                {visibleGroups.map((g) => {
+                  const active = selectedCategory === g.name;
+                  const vis = getGroupVisual(g.name);
+                  const Icon = vis.icon;
+                  return (
+                    <button
+                      key={g.key}
+                      type="button"
+                      onClick={() => setSelectedCategory(active ? 'ALL' : g.name)}
+                      className={`min-h-[64px] min-w-[154px] max-w-[228px] px-3.5 py-2.5 rounded-2xl border flex items-center gap-3 text-left transition-all shrink-0 snap-start cursor-pointer ${
+                        active
+                          ? 'bg-white border-white text-[#060A13] shadow-lg'
+                          : 'bg-[#0C1322] border-white/[0.08] text-white hover:border-[#0099FF]/45 hover:bg-[#111B30]'
+                      }`}
+                    >
+                      <div
+                        className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                          active ? 'bg-[#060A13]/10 text-[#060A13]' : `${vis.tintBg} ${vis.tintText}`
+                        }`}
+                      >
+                        <Icon className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="font-display text-xs font-bold truncate">{g.name}</div>
+                        <div
+                          className={`font-mono text-[11px] tabular-nums ${
+                            active ? 'text-[#060A13]/70' : 'text-slate-400'
+                          }`}
+                        >
+                          {g.count} {g.count === 1 ? 'canal' : 'canales'}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => scrollCategories(400)}
+                aria-label="Desplazar grupos a la derecha"
+                className="hidden md:flex min-h-[64px] min-w-[36px] items-center justify-center rounded-2xl bg-[#0C1322] border border-white/10 text-slate-300 hover:text-white cursor-pointer shrink-0"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
           </section>
         )}
 
-        {/* ================= VIEW 1: MOVISTAR PLUS+ VISUAL CHANNEL DIAL GRID (DEFAULT) ================= */}
-        {viewMode === 'movistar' && (
-          <section aria-label="Canales en directo estilo Movistar Plus+" className="space-y-4">
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2 text-xs text-slate-400">
-                <span className="font-display text-base font-bold text-white">
-                  {selectedCategory === 'ALL'
-                    ? 'Ahora en directo'
-                    : selectedCategory.startsWith('FAV:')
-                      ? state.favoriteChannelLists.find((f) => `FAV:${f.id}` === selectedCategory)?.name || 'Favoritos'
-                      : selectedCategory}
-                </span>
-                <span>·</span>
-                <span className="font-mono tabular-nums">{filteredChannels.length} canales</span>
+        {/* ================= VIEW 1A: MOVISTAR PLUS+ GROUPED VISUAL ROWS (DEFAULT ON "TODOS") ================= */}
+        {showGroupedShowcase && (
+          <div className="space-y-8" data-testid="movistar-grouped-rows">
+            {/* Favorites Visual Row on Top whenever the user has saved favorite channels */}
+            {allFavoriteChannels.length > 0 && primaryFavList && (
+              <MovistarGroupRow
+                title="Mis Favoritos"
+                count={allFavoriteChannels.length}
+                channels={allFavoriteChannels}
+                iconElement={<Star className="w-5 h-5 fill-amber-300 text-amber-300" />}
+                iconBgClass="bg-amber-400/15"
+                onSeeAll={() => setSelectedCategory(`FAV:${primaryFavList.id}`)}
+                getCurrentProgram={getCurrentProgramWithProgress}
+                allFavoriteChannelIds={allFavoriteChannelIds}
+                lastChannelId={state.lastChannelId}
+                onPlay={handlePlayChannelDirect}
+                onToggleFavorite={handleToggleFav}
+              />
+            )}
+
+            {/* One Clean Visual Section per Active Group: Icon + Group Title + 16:9 Channel Cards */}
+            {visibleGroups.slice(0, visibleRowGroupsCount).map((g) => {
+              const groupChannels = channelsByGroupMap.get(g.name) || [];
+              if (groupChannels.length === 0) return null;
+              const vis = getGroupVisual(g.name);
+              const Icon = vis.icon;
+
+              return (
+                <MovistarGroupRow
+                  key={g.key}
+                  title={g.name}
+                  count={groupChannels.length}
+                  channels={groupChannels}
+                  iconElement={<Icon className={`w-5 h-5 ${vis.tintText}`} />}
+                  iconBgClass={vis.tintBg}
+                  onSeeAll={() => setSelectedCategory(g.name)}
+                  getCurrentProgram={getCurrentProgramWithProgress}
+                  allFavoriteChannelIds={allFavoriteChannelIds}
+                  lastChannelId={state.lastChannelId}
+                  onPlay={handlePlayChannelDirect}
+                  onToggleFavorite={handleToggleFav}
+                />
+              );
+            })}
+
+            {visibleRowGroupsCount < visibleGroups.length && (
+              <div className="flex justify-center pt-2">
+                <button
+                  type="button"
+                  onClick={() => setVisibleRowGroupsCount((n) => n + ROW_GROUPS_PAGE_SIZE)}
+                  className="min-h-[44px] px-6 py-2.5 rounded-xl bg-[#0C1322] hover:bg-[#131F36] border border-white/15 text-xs font-bold text-white transition-colors cursor-pointer"
+                >
+                  Mostrar más grupos ({visibleGroups.length - visibleRowGroupsCount} restantes)
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ================= VIEW 1B: SINGLE GROUP / FAVORITES / SEARCH 16:9 VISUAL GRID ================= */}
+        {viewMode === 'movistar' && !showGroupedShowcase && (
+          <section aria-label="Canales en directo" className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                {selectedCategory !== 'ALL' && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCategory('ALL')}
+                    aria-label="Volver a todos los grupos"
+                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-[#0C1322] border border-white/10 text-slate-300 hover:text-white cursor-pointer shrink-0"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+                )}
+
+                {selectedCategory.startsWith('FAV:') ? (
+                  <div className="w-10 h-10 rounded-xl bg-amber-400/15 border border-amber-400/30 flex items-center justify-center text-amber-300 shrink-0">
+                    <Star className="w-5 h-5 fill-current" />
+                  </div>
+                ) : selectedGroupHeaderVisual ? (
+                  <div
+                    className={`w-10 h-10 rounded-xl border border-white/10 flex items-center justify-center shrink-0 ${selectedGroupHeaderVisual.tintBg} ${selectedGroupHeaderVisual.tintText}`}
+                  >
+                    <selectedGroupHeaderVisual.icon className="w-5 h-5" />
+                  </div>
+                ) : (
+                  <div className="w-10 h-10 rounded-xl bg-[#0099FF]/15 border border-[#0099FF]/30 flex items-center justify-center text-[#38BDF8] shrink-0">
+                    <Tv className="w-5 h-5" />
+                  </div>
+                )}
+
+                <div className="min-w-0">
+                  <h2 className="font-display text-lg font-extrabold text-white truncate">
+                    {debouncedQuery
+                      ? `Resultados para «${searchQuery.trim()}»`
+                      : selectedCategory.startsWith('FAV:')
+                        ? state.favoriteChannelLists.find((f) => `FAV:${f.id}` === selectedCategory)?.name || 'Favoritos'
+                        : selectedCategory === 'ALL'
+                          ? 'Todos los canales'
+                          : selectedCategory}
+                  </h2>
+                  <div className="text-xs text-slate-400 font-mono tabular-nums">
+                    {filteredChannels.length.toLocaleString('es-ES')} canales
+                  </div>
+                </div>
               </div>
 
               <button
                 type="button"
                 onClick={() => openManagerTab('channels')}
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-white cursor-pointer"
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0C1322] border border-white/10 text-xs font-medium text-slate-300 hover:text-white cursor-pointer"
               >
                 <SlidersHorizontal className="w-3.5 h-3.5" />
                 <span>Editar canales</span>
@@ -886,156 +1127,56 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
             </div>
 
             {filteredChannels.length === 0 ? (
-              <div className="rounded-2xl bg-[#0B111E] border border-white/[0.08] p-10 text-center space-y-3">
+              <div className="rounded-2xl bg-[#0C1322] border border-white/[0.08] p-10 text-center space-y-3">
                 <Tv className="w-9 h-9 text-slate-500 mx-auto" />
                 <div className="font-display text-base font-bold text-white">
                   {selectedCategory.startsWith('FAV:')
                     ? 'Aún no tienes canales en esta lista de Favoritos'
-                    : 'No hay canales con este filtro'}
+                    : 'No hay canales visibles con los filtros actuales'}
                 </div>
                 <p className="text-xs text-slate-400 max-w-md mx-auto">
                   {selectedCategory.startsWith('FAV:')
-                    ? 'Pulsa el icono de estrella ★ en cualquier canal para guardarlo aquí al instante.'
-                    : 'Prueba otra búsqueda, cambia de categoría o revisa los grupos ocultos en Filtrar países y grupos.'}
+                    ? 'Pulsa la estrella ★ en cualquier canal para guardarlo aquí al instante.'
+                    : 'Puedes activar países o grupos desde Ajustes → Países y Grupos, o limpiar la búsqueda.'}
                 </p>
-                <div className="flex items-center justify-center gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedCategory('ALL');
-                      setSearchQuery('');
-                    }}
-                    className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0099FF] text-[#060910] text-xs font-bold cursor-pointer"
-                  >
-                    Ver todos los canales
-                  </button>
-                  {hiddenGroupsCount > 0 && (
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                  {(selectedCategory !== 'ALL' || searchQuery) && (
                     <button
                       type="button"
-                      onClick={() => openManagerTab('groups')}
-                      className="min-h-[42px] px-4 py-2 rounded-xl bg-white/10 text-white text-xs font-semibold cursor-pointer"
+                      onClick={() => {
+                        setSelectedCategory('ALL');
+                        setSearchQuery('');
+                      }}
+                      className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0099FF] text-[#060A13] text-xs font-bold cursor-pointer"
                     >
-                      Revisar grupos ocultos ({hiddenGroupsCount})
+                      Ver todos los grupos
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={handleOpenCountryFilter}
+                    className="min-h-[42px] px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    Abrir filtros de países y grupos
+                  </button>
                 </div>
               </div>
             ) : (
               <>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+                <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4">
                   {pagedGridChannels.map((ch) => {
-                    const isSelected = previewChannel?.id === ch.id;
-                    const isFav = allFavoriteChannelIds.has(ch.id);
-                    const { current } = getCurrentAndNext(ch);
-                    const pct = current
-                      ? Math.min(100, Math.max(4, Math.round(((nowMs - current.startTime) / Math.max(1, current.endTime - current.startTime)) * 100)))
-                      : 0;
-
+                    const { current, pct } = getCurrentProgramWithProgress(ch);
                     return (
-                      <div
+                      <MovistarChannelCard
                         key={ch.id}
-                        role="button"
-                        tabIndex={0}
-                        data-focusable="true"
-                        onClick={() => handleSelectChannel(ch, isMobile)}
-                        onDoubleClick={() => handleSelectChannel(ch, true)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            handleSelectChannel(ch, true);
-                          }
-                        }}
-                        className={`group relative rounded-2xl p-3.5 transition-all cursor-pointer border flex flex-col justify-between gap-3 ${
-                          isSelected
-                            ? 'bg-[#101C33] border-[#0099FF] shadow-lg shadow-[#0099FF]/15'
-                            : 'bg-[#0B111E] border-white/[0.08] hover:border-white/25 hover:bg-[#0F172A]'
-                        }`}
-                      >
-                        {/* Top Row: Dial + Channel Logo + Name + Favorite Star */}
-                        <div className="flex items-center gap-3 min-w-0">
-                          <div className="flex flex-col items-center justify-center w-9 shrink-0">
-                            <span
-                              className={`font-mono text-sm font-bold tabular-nums ${
-                                isSelected ? 'text-[#0099FF]' : 'text-slate-400'
-                              }`}
-                            >
-                              {String(ch.effectiveNumber).padStart(2, '0')}
-                            </span>
-                          </div>
-
-                          <ChannelLogo
-                            name={ch.effectiveName}
-                            logo={ch.logo}
-                            color={ch.logoColor}
-                            size="md"
-                          />
-
-                          <div className="flex-1 min-w-0">
-                            <div className="font-display text-sm font-bold text-white truncate">
-                              {ch.effectiveName}
-                            </div>
-                            <div className="text-[11px] text-slate-400 truncate mt-0.5">
-                              {ch.effectiveGroup} · <span className="font-mono">{ch.quality}</span>
-                            </div>
-                          </div>
-
-                          {/* 1-Tap Favorite Star (44x44 touch hitbox) */}
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              toggleFavoriteChannel(ch.id, primaryFavList?.id);
-                            }}
-                            aria-label={isFav ? `Quitar ${ch.effectiveName} de favoritos` : `Guardar ${ch.effectiveName} en favoritos`}
-                            className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl transition-colors cursor-pointer shrink-0 ${
-                              isFav
-                                ? 'text-amber-400 bg-amber-500/15 hover:bg-amber-500/25'
-                                : 'text-slate-500 hover:text-amber-300 hover:bg-white/[0.06]'
-                            }`}
-                          >
-                            <Star className={`w-4 h-4 ${isFav ? 'fill-current' : ''}`} />
-                          </button>
-                        </div>
-
-                        {/* Middle/Bottom: Live Program + Movistar+ Azure Progress Bar + Quick Play */}
-                        <div className="space-y-2">
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="text-slate-200 font-medium truncate">
-                              {current ? current.title : 'Emisión en directo'}
-                            </span>
-                            {current ? (
-                              <span className="font-mono text-[10px] text-slate-400 tabular-nums shrink-0">
-                                {formatClockTime(current.startTime)}–{formatClockTime(current.endTime)}
-                              </span>
-                            ) : (
-                              <span className="text-[10px] font-bold text-[#0099FF] shrink-0">
-                                DIRECTO
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="flex items-center gap-2.5">
-                            <div className="flex-1 h-1 rounded-full bg-white/10 overflow-hidden">
-                              <div
-                                className="h-full bg-[#0099FF] rounded-full"
-                                style={{ width: `${current ? pct : isSelected ? 100 : 35}%` }}
-                              />
-                            </div>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleSelectChannel(ch, true);
-                              }}
-                              aria-label={`Ver ${ch.effectiveName} en pantalla completa`}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0099FF]/15 hover:bg-[#0099FF] text-[#38BDF8] hover:text-[#060910] text-[11px] font-bold transition-colors cursor-pointer shrink-0"
-                            >
-                              <Play className="w-3 h-3 fill-current" />
-                              <span>Ver</span>
-                            </button>
-                          </div>
-                        </div>
-                      </div>
+                        channel={ch}
+                        currentProgram={current}
+                        progressPct={pct}
+                        isFavorite={allFavoriteChannelIds.has(ch.id)}
+                        isLastWatched={state.lastChannelId === ch.id}
+                        onPlay={handlePlayChannelDirect}
+                        onToggleFavorite={handleToggleFav}
+                      />
                     );
                   })}
                 </div>
@@ -1045,7 +1186,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setVisibleGridCount((c) => c + GRID_PAGE_SIZE)}
-                      className="min-h-[44px] px-6 py-2.5 rounded-xl bg-[#0B111E] hover:bg-[#131F36] border border-white/15 text-xs font-bold text-white transition-colors cursor-pointer"
+                      className="min-h-[44px] px-6 py-2.5 rounded-xl bg-[#0C1322] hover:bg-[#131F36] border border-white/15 text-xs font-bold text-white transition-colors cursor-pointer"
                     >
                       Mostrar más canales ({filteredChannels.length - visibleGridCount} restantes)
                     </button>
@@ -1060,20 +1201,17 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
         {viewMode === 'epg' && (
           <section
             aria-label="Guía de programación EPG"
-            className="rounded-2xl bg-[#0B111E] border border-white/[0.08] overflow-hidden"
+            className="rounded-2xl bg-[#0C1322] border border-white/[0.08] overflow-hidden"
           >
             {/* Timeline Header */}
             <div className="flex border-b border-white/[0.08] bg-[#080D18]">
               <div className="w-44 sm:w-64 shrink-0 px-4 py-3 text-xs font-semibold text-slate-400 border-r border-white/[0.08] flex items-center justify-between">
                 <span>Canal</span>
-                <span className="font-mono text-[11px] tabular-nums text-[#0099FF]">
+                <span className="font-mono text-[11px] tabular-nums text-[#38BDF8]">
                   {filteredChannels.length}
                 </span>
               </div>
-              <div
-                className="flex-1 overflow-hidden relative"
-                style={{ height: 42 }}
-              >
+              <div className="flex-1 overflow-hidden relative" style={{ height: 42 }}>
                 <div
                   className="relative h-full"
                   style={{
@@ -1102,31 +1240,21 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
             </div>
 
             {/* Virtualized EPG Rows */}
-            <div
-              ref={epgScrollRef}
-              className="max-h-[560px] overflow-y-auto"
-            >
+            <div ref={epgScrollRef} className="max-h-[580px] overflow-y-auto">
               {epgPadTop > 0 && <div style={{ height: `${epgPadTop}px` }} aria-hidden="true" />}
               <div className="divide-y divide-white/[0.06]">
                 {windowedEpgChannels.map((ch) => {
                   const progs = getChannelPrograms(ch);
-                  const isSelected = previewChannel?.id === ch.id;
                   const isFav = allFavoriteChannelIds.has(ch.id);
 
                   return (
-                    <div
-                      key={ch.id}
-                      className={`flex h-[72px] transition-colors ${
-                        isSelected ? 'bg-[#101C33]' : 'hover:bg-white/[0.03]'
-                      }`}
-                    >
+                    <div key={ch.id} className="flex h-[72px] hover:bg-white/[0.03] transition-colors">
                       {/* Channel Sticky Column */}
                       <div
-                        onClick={() => handleSelectChannel(ch, isMobile)}
-                        onDoubleClick={() => handleSelectChannel(ch, true)}
+                        onClick={() => handlePlayChannelDirect(ch)}
                         className="w-44 sm:w-64 shrink-0 px-3 flex items-center gap-2.5 border-r border-white/[0.08] cursor-pointer"
                       >
-                        <span className="font-mono text-xs font-bold text-slate-400 w-6 text-right tabular-nums shrink-0">
+                        <span className="font-mono text-xs font-bold text-[#38BDF8] w-6 text-right tabular-nums shrink-0">
                           {ch.effectiveNumber}
                         </span>
                         <ChannelLogo
@@ -1143,7 +1271,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            toggleFavoriteChannel(ch.id, primaryFavList?.id);
+                            handleToggleFav(ch.id);
                           }}
                           aria-label={`Favorito ${ch.effectiveName}`}
                           className={`p-1.5 rounded-lg cursor-pointer shrink-0 ${
@@ -1160,20 +1288,17 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                         onScroll={(e) => setTimelineScrollLeft(e.currentTarget.scrollLeft)}
                         className="flex-1 overflow-x-auto no-scrollbar relative"
                       >
-                        <div
-                          className="relative h-full"
-                          style={{ width: TOTAL_TIMELINE_PX }}
-                        >
+                        <div className="relative h-full" style={{ width: TOTAL_TIMELINE_PX }}>
                           {progs.length === 0 ? (
                             <button
                               type="button"
-                              onClick={() => handleSelectChannel(ch, true)}
+                              onClick={() => handlePlayChannelDirect(ch)}
                               className="absolute inset-y-1.5 left-1.5 right-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.06] px-3 text-left flex items-center justify-between cursor-pointer"
                             >
                               <span className="text-xs font-medium text-slate-300 truncate">
                                 Emisión en directo · {ch.effectiveName}
                               </span>
-                              <span className="text-[11px] font-bold text-[#0099FF]">Ver ahora</span>
+                              <span className="text-[11px] font-bold text-[#38BDF8]">Ver ahora</span>
                             </button>
                           ) : (
                             progs.map((p) => {
@@ -1188,7 +1313,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                                 <button
                                   key={p.id}
                                   type="button"
-                                  onClick={() => handleSelectChannel(ch, true)}
+                                  onClick={() => handlePlayChannelDirect(ch)}
                                   style={{
                                     left: Math.max(2, leftPx),
                                     width: Math.max(72, widthPx),
@@ -1250,7 +1375,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                   />
                   <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/90 via-black/45 to-transparent flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="font-mono text-xs font-bold text-[#0099FF] tabular-nums">
+                      <span className="font-mono text-xs font-bold text-[#38BDF8] tabular-nums">
                         {String(ch.effectiveNumber).padStart(2, '0')}
                       </span>
                       <span className="text-xs font-bold text-white truncate">{ch.effectiveName}</span>
@@ -1270,10 +1395,10 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          onOpenFullscreen(ch);
+                          handlePlayChannelDirect(ch);
                         }}
                         aria-label={`Abrir ${ch.effectiveName} en pantalla completa`}
-                        className="p-1.5 rounded-lg bg-[#0099FF] text-[#060910] cursor-pointer"
+                        className="p-1.5 rounded-lg bg-[#0099FF] text-[#060A13] cursor-pointer"
                       >
                         <Maximize2 className="w-3.5 h-3.5" />
                       </button>
@@ -1295,7 +1420,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
               if (e.target === e.currentTarget) setChangingSlotIdx(null);
             }}
           >
-            <div className="w-full max-w-md bg-[#0B111E] border border-white/15 rounded-2xl p-4 max-h-[80vh] flex flex-col gap-3">
+            <div className="w-full max-w-md bg-[#0C1322] border border-white/15 rounded-2xl p-4 max-h-[80vh] flex flex-col gap-3">
               <div className="flex items-center justify-between">
                 <h3 className="font-display text-sm font-bold text-white">
                   Elegir canal para Pantalla {changingSlotIdx + 1}
@@ -1323,7 +1448,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                     }}
                     className="w-full flex items-center gap-3 p-2.5 rounded-xl bg-white/[0.04] hover:bg-[#0099FF]/20 text-left cursor-pointer"
                   >
-                    <span className="font-mono text-xs text-[#0099FF] w-7 tabular-nums">
+                    <span className="font-mono text-xs text-[#38BDF8] w-7 tabular-nums">
                       {ch.effectiveNumber}
                     </span>
                     <ChannelLogo name={ch.effectiveName} logo={ch.logo} color={ch.logoColor} size="sm" />
@@ -1336,7 +1461,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
         )}
       </div>
 
-      {/* TiviMate-Style Country, Group, Channel & Favorites Manager Modal */}
+      {/* Advanced Dial / Channel / Favorite List Manager Modal */}
       {showManager && (
         <ChannelManagerModal
           initialTab={managerInitialTab}

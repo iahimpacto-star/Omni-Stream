@@ -7,8 +7,11 @@ import test from 'node:test';
 import {
   detectGroupCountryTag,
   detectIptvGroupsSummary,
+  getMediaItemIptvGroup,
+  getTvGroupCategoryKind,
+  summarizeMediaIptvGroups,
 } from '../utils/mediaParsers';
-import type { LiveChannel } from '../types/media';
+import type { LiveChannel, MediaItem } from '../types/media';
 
 test('detectGroupCountryTag accurately separates Spain (ES) from UK/foreign Movistar & international groups', () => {
   // Spain domestic bouquets
@@ -122,3 +125,86 @@ test('scripts/configure-android.mjs idempotently injects LibVLC 3.6.5, NativePla
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('getMediaItemIptvGroup & summarizeMediaIptvGroups support Movies & Series country filtering including legacy cached items', () => {
+  const mkVod = (
+    id: string,
+    kind: 'movie' | 'series',
+    sourceType: 'iptv' | 'plex',
+    genres: string[],
+    iptvGroup?: string
+  ): MediaItem => ({
+    id,
+    kind,
+    title: `Title ${id}`,
+    year: 2025,
+    durationMinutes: 90,
+    rating: 7.5,
+    popularity: 70,
+    genres,
+    iptvGroup,
+    synopsis: '',
+    cast: [],
+    ageRating: '+12',
+    isKidsFriendly: false,
+    ambientColor: '#0099FF',
+    artworkPalette: {
+      from: '#000',
+      via: '#111',
+      to: '#222',
+      accent: '#0099FF',
+      motif: 'cinema',
+    },
+    addedAt: Date.now(),
+    sources: [
+      {
+        id: `s-${id}`,
+        sourceId: `src-${sourceType}`,
+        sourceType,
+        serverName: sourceType.toUpperCase(),
+        url: `http://example.com/${id}.mp4`,
+        format: 'mp4',
+        quality: '1080p',
+      },
+    ],
+  });
+
+  const items: MediaItem[] = [
+    mkVod('m1', 'movie', 'iptv', ['ES | ESTRENOS 2025'], 'ES | ESTRENOS 2025'),
+    mkVod('m2', 'movie', 'iptv', ['UK | MOVIES 4K']), // legacy item without iptvGroup
+    mkVod('m3', 'movie', 'plex', ['Acción']), // Plex item must NOT be filtered as IPTV group
+    mkVod('s1', 'series', 'iptv', ['ES | SERIES NETFLIX'], 'ES | SERIES NETFLIX'),
+    mkVod('s2', 'series', 'iptv', ['FR | SERIES']),
+  ];
+
+  assert.equal(getMediaItemIptvGroup(items[0]), 'ES | ESTRENOS 2025');
+  assert.equal(getMediaItemIptvGroup(items[1]), 'UK | MOVIES 4K');
+  assert.equal(getMediaItemIptvGroup(items[2]), undefined);
+
+  const movieGroups = summarizeMediaIptvGroups(items, 'movie', new Set(['UK | MOVIES 4K']));
+  assert.equal(movieGroups.length, 2);
+  const esMovie = movieGroups.find((g) => g.key === 'ES | ESTRENOS 2025');
+  const ukMovie = movieGroups.find((g) => g.key === 'UK | MOVIES 4K');
+  assert.equal(esMovie?.regionTag, 'ES');
+  assert.equal(esMovie?.hidden, false);
+  assert.equal(ukMovie?.regionTag, 'UK');
+  assert.equal(ukMovie?.hidden, true);
+
+  const seriesGroups = summarizeMediaIptvGroups(items, 'series', new Set(['FR | SERIES']));
+  assert.equal(seriesGroups.length, 2);
+  assert.equal(seriesGroups.find((g) => g.key === 'ES | SERIES NETFLIX')?.regionTag, 'ES');
+  assert.equal(seriesGroups.find((g) => g.key === 'FR | SERIES')?.hidden, true);
+});
+
+test('getTvGroupCategoryKind assigns distinct Movistar Plus+ icons to TV groups', () => {
+  assert.equal(getTvGroupCategoryKind('ES | DEPORTES & LALIGA'), 'sports');
+  assert.equal(getTvGroupCategoryKind('ES | CINE ESTRENOS'), 'movies');
+  assert.equal(getTvGroupCategoryKind('ES | SERIES M+'), 'series');
+  assert.equal(getTvGroupCategoryKind('ES | INFANTIL & DISNEY'), 'kids');
+  assert.equal(getTvGroupCategoryKind('ES | NOTICIAS 24H'), 'news');
+  assert.equal(getTvGroupCategoryKind('ES | DOCUMENTALES NATURA'), 'docs');
+  assert.equal(getTvGroupCategoryKind('ES | MÚSICA Y RADIO'), 'music');
+  assert.equal(getTvGroupCategoryKind('TDT ESPAÑA'), 'tdt');
+  assert.equal(getTvGroupCategoryKind('MOVISTAR+'), 'movistar');
+});
+
