@@ -1,0 +1,146 @@
+name: Build Universal Android APK (Google TV + Mobile)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Setup Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Build production web bundle
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_TMDB_API_KEY: ${{ secrets.VITE_TMDB_API_KEY }}
+          VITE_PUBLIC_APP_URL: ${{ secrets.VITE_PUBLIC_APP_URL }}
+          VITE_ANDROID_APK_URL: https://github.com/${{ github.repository }}/releases/download/latest-apk/OmniStream-Universal-TV-Mobile.apk
+        run: npm run build
+
+      - name: Ensure Android Capacitor platform exists
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+
+      - name: Sync Capacitor web assets and plugins
+        run: npx cap sync android
+
+      - name: Configure Android Network Security, Cleartext HTTP, LocalIptvRelay & Google TV
+        run: node scripts/configure-android.mjs
+
+      - name: Verify Cleartext HTTP, Network Security, LocalIptvRelay & MainActivity
+        run: |
+          set -euo pipefail
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          NSC="android/app/src/main/res/xml/network_security_config.xml"
+          RELAY="android/app/src/main/java/com/omnistream/app/LocalIptvRelay.java"
+
+          echo "Verifying $NSC..."
+          test -f "$NSC"
+          grep -q 'cleartextTrafficPermitted="true"' "$NSC"
+
+          echo "Verifying $MANIFEST..."
+          test -f "$MANIFEST"
+          grep -q 'usesCleartextTraffic="true"' "$MANIFEST"
+          grep -q 'networkSecurityConfig="@xml/network_security_config"' "$MANIFEST"
+          grep -q 'android:largeHeap="true"' "$MANIFEST"
+          grep -q 'android:hardwareAccelerated="true"' "$MANIFEST"
+          grep -q 'android.permission.INTERNET' "$MANIFEST"
+          grep -q 'android.permission.ACCESS_NETWORK_STATE' "$MANIFEST"
+
+          echo "Verifying $RELAY..."
+          test -f "$RELAY"
+          grep -q '127.0.0.1' "$RELAY"
+
+          echo "Verifying MainActivity WebView mixed content and LocalIptvRelay wiring..."
+          grep -rq 'MIXED_CONTENT_ALWAYS_ALLOW' android/app/src/main/java/
+          grep -rq 'mediaPlaybackRequiresUserGesture\|setMediaPlaybackRequiresUserGesture' android/app/src/main/java/
+          grep -rq '__OMNISTREAM_ANDROID_RELAY__' android/app/src/main/java/
+
+          echo "OK: Android HTTP cleartext, network_security_config.xml, LocalIptvRelay, and MainActivity verified."
+
+      - name: Build signed Release APK (or Debug APK if keystore secrets are not configured)
+        id: build_apk
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x android/gradlew
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "Building signed Release APK..."
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/release.keystore
+            cd android
+            ./gradlew assembleRelease \
+              -Pandroid.injected.signing.store.file=release.keystore \
+              -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASSWORD" \
+              -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
+              -Pandroid.injected.signing.key.password="$ANDROID_KEY_PASSWORD"
+            cd ..
+            cp android/app/build/outputs/apk/release/app-release.apk OmniStream-Universal-TV-Mobile.apk
+            rm -f android/app/release.keystore
+            echo "apk_type=release" >> "$GITHUB_OUTPUT"
+          else
+            echo "Keystore secrets not set — building universal Debug APK..."
+            cd android
+            ./gradlew assembleDebug
+            cd ..
+            cp android/app/build/outputs/apk/debug/app-debug.apk OmniStream-Universal-TV-Mobile.apk
+            echo "apk_type=debug" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload Universal APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OmniStream-Universal-TV-Mobile-${{ steps.build_apk.outputs.apk_type }}
+          path: OmniStream-Universal-TV-Mobile.apk
+          retention-days: 30
+
+      - name: Publish 1-tap downloadable APK to GitHub Releases (latest-apk)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="latest-apk"
+          TITLE="OmniStream Android APK (Móvil + Google TV)"
+          NOTES="APK nativo universal con conexión IPTV http:// directa desde la IP de tu móvil (CapacitorHttp + LocalIptvRelay 127.0.0.1 tipo TiviMate). Descarga el archivo .apk desde tu móvil Android y pulsa Instalar."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" OmniStream-Universal-TV-Mobile.apk --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
+          else
+            gh release create "$TAG" OmniStream-Universal-TV-Mobile.apk --title "$TITLE" --notes "$NOTES" --latest
+          fi

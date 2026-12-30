@@ -1,0 +1,36 @@
+# OmniStream — Supabase Project & Edge Functions Configuration
+# Deployed automatically via .github/workflows/deploy-supabase.yml (no local CLI required)
+
+project_id = "omnistream"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "storage"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[auth]
+enabled = true
+enable_signup = true
+
+# --------------------------------------------------------------------
+# Edge Functions JWT Verification Policy
+# --------------------------------------------------------------------
+# tv-pair-init & tv-pair-poll run on unauthenticated Google TV screens
+# and are protected by ephemeral ECDH P-256 + SHA-256 session_secret_hash.
+[functions.tv-pair-init]
+verify_jwt = false
+
+[functions.tv-pair-poll]
+verify_jwt = false
+
+# Authenticated functions: require a valid Supabase user JWT
+[functions.tv-pair-approve]
+verify_jwt = true
+
+[functions.m3u-proxy]
+verify_jwt = true
+
+[functions.external-auth-bridge]
+verify_jwt = true

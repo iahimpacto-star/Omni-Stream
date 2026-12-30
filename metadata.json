@@ -1,0 +1,6 @@
+{
+  "name": "OmniStream",
+  "description": "Centro multimedia unificado híbrido con cine, series, TV en directo EPG estilo TiviMate y conectores Plex, Stremio e IPTV.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

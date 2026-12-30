@@ -1,0 +1,768 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CalendarClock,
+  Check,
+  Grid2x2,
+  Grid3x3,
+  LayoutGrid,
+  List,
+  Play,
+  RotateCcw,
+  Search,
+} from 'lucide-react';
+import { useMediaStore } from '../context/MediaStore';
+import { useLazyTmdbEnrichment } from '../hooks/useLazyTmdb';
+import { useWindowRowVirtualizer } from '../hooks/useVirtualizer';
+import type {
+  GridDensity,
+  LibrarySortBy,
+  LibraryViewMode,
+  MediaItem,
+  MediaKind,
+  SourceType,
+  StreamSource,
+} from '../types/media';
+import { filterAndSortMedia, formatDurationMinutes } from '../utils/mediaParsers';
+import {
+  formatSourceCornerBadge,
+  getReleaseState,
+  isLowQualityStream,
+} from '../utils/qualityRanker';
+import { GridSkeleton, HeroSkeleton } from './CatalogSkeletons';
+import { HeroBanner } from './HeroBanner';
+import { KeylessSpanishBanner } from './KeylessSpanishBanner';
+import { MediaArtwork, SOURCE_TYPE_META } from './MediaArtwork';
+
+interface LibraryViewProps {
+  kind: MediaKind;
+  onSelectMedia: (item: MediaItem) => void;
+  onPlayMedia: (item: MediaItem, source?: StreamSource) => void;
+  onOpenUpcoming?: () => void;
+  onOpenTmdbSettings?: () => void;
+  onAmbientChange: (color: string) => void;
+}
+
+const SOURCE_TABS: Array<{ id: 'all' | SourceType; label: string }> = [
+  { id: 'all', label: 'Todas' },
+  { id: 'plex', label: 'Plex' },
+  { id: 'stremio', label: 'Stremio' },
+  { id: 'iptv', label: 'IPTV VOD' },
+  { id: 'catalog', label: 'Mi Catálogo' },
+];
+
+function computeGridColumns(width: number, density: GridDensity): number {
+  if (density === 'sm') {
+    if (width >= 1280) return 7;
+    if (width >= 1024) return 6;
+    if (width >= 768) return 5;
+    if (width >= 640) return 4;
+    return 2;
+  }
+  if (density === 'lg') {
+    if (width >= 1024) return 4;
+    if (width >= 640) return 3;
+    return 2;
+  }
+  if (width >= 1024) return 5;
+  if (width >= 768) return 4;
+  if (width >= 640) return 3;
+  return 2;
+}
+
+interface LibraryPosterCardProps {
+  item: MediaItem;
+  isWatched: boolean;
+  progressPct: number;
+  tmdbApiKey: string;
+  language: string;
+  region: string;
+  onEnriched: (mediaId: string, patch: Partial<MediaItem>) => void;
+  onSelectMedia: (item: MediaItem) => void;
+  onAmbientChange: (color: string) => void;
+}
+
+const LibraryPosterCard: React.FC<LibraryPosterCardProps> = React.memo(
+  ({ item, isWatched, progressPct, tmdbApiKey, language, region, onEnriched, onSelectMedia, onAmbientChange }) => {
+    const cardRef = useLazyTmdbEnrichment(item, tmdbApiKey, onEnriched, language, region);
+    const bestSource = item.sources[0];
+    const releaseState = getReleaseState(item.releaseDate);
+
+    return (
+      <button
+        ref={cardRef as React.RefObject<HTMLButtonElement>}
+        type="button"
+        data-focusable="true"
+        data-testid="library-poster-card"
+        onClick={() => onSelectMedia(item)}
+        onMouseEnter={() => onAmbientChange(item.ambientColor)}
+        className="group text-left rounded-xl transition-transform duration-200 hover:scale-[1.02] cursor-pointer w-full"
+      >
+        <div className="relative aspect-[2/3] rounded-xl overflow-hidden bg-[#121620] border border-white/[0.08] group-hover:border-white/30 transition-colors">
+          <MediaArtwork
+            src={item.poster}
+            alt={item.title}
+            title={item.title}
+            subtitle={`${item.year} · ${item.genres[0] || ''}`}
+            palette={item.artworkPalette}
+            variant="poster"
+          />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#090B10]/85 via-transparent to-transparent" />
+
+          {releaseState.isUpcoming && releaseState.countdownPill && (
+            <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-amber-400 text-[#090B10] font-mono text-[10px] font-bold shadow">
+              {releaseState.countdownPill}
+            </span>
+          )}
+
+          {isWatched && (
+            <span
+              title="Visto"
+              className="absolute top-2.5 right-2.5 w-6 h-6 rounded-full bg-emerald-500 text-[#090B10] flex items-center justify-center"
+            >
+              <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+            </span>
+          )}
+
+          {/* Clean single availability corner badge */}
+          {bestSource && (
+            <div className="absolute bottom-2.5 left-2.5 right-2.5 flex items-center">
+              <span
+                className={`font-mono text-[10px] font-semibold backdrop-blur-md px-2 py-0.5 rounded border truncate ${
+                  isLowQualityStream(bestSource)
+                    ? 'bg-amber-950/85 border-amber-400/35 text-amber-200'
+                    : 'bg-black/75 border-white/15 text-sky-200'
+                }`}
+              >
+                {formatSourceCornerBadge(bestSource)}
+              </span>
+            </div>
+          )}
+
+          {progressPct > 0 && (
+            <div className="absolute bottom-0 inset-x-0 h-1 bg-white/20">
+              <div className="h-full bg-sky-400" style={{ width: `${progressPct}%` }} />
+            </div>
+          )}
+        </div>
+        <div className="mt-2 px-0.5">
+          <h3 className="font-display text-sm font-semibold text-slate-100 group-hover:text-white truncate">
+            {item.title}
+          </h3>
+          <div className="flex items-center gap-1.5 text-xs text-slate-400 mt-0.5">
+            <span className="font-mono tabular-nums">{item.year}</span>
+            {item.rating > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-amber-400 font-mono tabular-nums">★ {item.rating.toFixed(1)}</span>
+              </>
+            )}
+            {item.sources.length > 1 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-slate-300">{item.sources.length} fuentes</span>
+              </>
+            )}
+          </div>
+        </div>
+      </button>
+    );
+  }
+);
+
+export const LibraryView: React.FC<LibraryViewProps> = ({
+  kind,
+  onSelectMedia,
+  onPlayMedia,
+  onOpenUpcoming,
+  onOpenTmdbSettings,
+  onAmbientChange,
+}) => {
+  const { state, activeProfile, movies, series, discoverLoading, enrichMediaItem } = useMediaStore();
+  const baseItems = kind === 'movie' ? movies : series;
+
+  const [availabilityScope, setAvailabilityScope] = useState<'all' | 'mine'>('all');
+  const [sourceType, setSourceType] = useState<'all' | SourceType>('all');
+  const [genre, setGenre] = useState<string>('all');
+  const [year, setYear] = useState<string>('all');
+  const [quality, setQuality] = useState<'all' | '4K' | 'HD'>('all');
+  const [status, setStatus] = useState<'all' | 'unwatched' | 'watched' | 'in_progress'>('all');
+  const [collectionId, setCollectionId] = useState<string>('all');
+  const [search, setSearch] = useState('');
+  const [sortBy, setSortBy] = useState<LibrarySortBy>('popularity');
+  const [viewMode, setViewMode] = useState<LibraryViewMode>('grid');
+  const [gridDensity, setGridDensity] = useState<GridDensity>('md');
+  const [gridWidth, setGridWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? Math.min(1376, window.innerWidth - 64) : 1280
+  );
+  const widthMeasureRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = widthMeasureRef.current;
+    if (!el) return;
+    const update = () => {
+      if (el.clientWidth > 0) setGridWidth(el.clientWidth);
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const scopedItems = useMemo(() => {
+    if (availabilityScope === 'mine') {
+      return baseItems.filter((item) => item.sources.length > 0);
+    }
+    return baseItems;
+  }, [baseItems, availabilityScope]);
+
+  const availableInMineCount = useMemo(
+    () => baseItems.filter((item) => item.sources.length > 0).length,
+    [baseItems]
+  );
+
+  const availableGenres = useMemo(
+    () => Array.from(new Set(scopedItems.flatMap((m) => m.genres))).sort((a, b) => a.localeCompare(b, 'es')),
+    [scopedItems]
+  );
+
+  const availableYears = useMemo(
+    () => Array.from(new Set(scopedItems.map((m) => String(m.year)))).sort((a, b) => Number(b) - Number(a)),
+    [scopedItems]
+  );
+
+  const selectedCollection = activeProfile.collections.find((c) => c.id === collectionId);
+
+  const filteredItems = useMemo(
+    () =>
+      filterAndSortMedia(
+        scopedItems,
+        {
+          sourceType,
+          genre,
+          year,
+          quality,
+          status,
+          collectionId,
+          search,
+          sortBy,
+          isKidsProfile: activeProfile.isKids,
+        },
+        activeProfile.watchedMediaIds,
+        activeProfile.progress,
+        selectedCollection?.mediaIds
+      ),
+    [
+      scopedItems,
+      sourceType,
+      genre,
+      year,
+      quality,
+      status,
+      collectionId,
+      search,
+      sortBy,
+      activeProfile.isKids,
+      activeProfile.watchedMediaIds,
+      activeProfile.progress,
+      selectedCollection,
+    ]
+  );
+
+  const heroItems = useMemo(
+    () => [...baseItems].sort((a, b) => b.popularity - a.popularity).slice(0, 4),
+    [baseItems]
+  );
+
+  const hasActiveFilters =
+    availabilityScope !== 'all' ||
+    sourceType !== 'all' ||
+    genre !== 'all' ||
+    year !== 'all' ||
+    quality !== 'all' ||
+    status !== 'all' ||
+    collectionId !== 'all' ||
+    search.trim().length > 0;
+
+  const resetFilters = () => {
+    setAvailabilityScope('all');
+    setSourceType('all');
+    setGenre('all');
+    setYear('all');
+    setQuality('all');
+    setStatus('all');
+    setCollectionId('all');
+    setSearch('');
+    setSortBy('popularity');
+  };
+
+  // Virtualization math for massive Movies/Series catalogs
+  const cols = viewMode === 'grid' ? computeGridColumns(gridWidth, gridDensity) : 1;
+  const gapPx = gridWidth >= 640 ? 20 : 16;
+  const cardWidth = Math.max(120, (gridWidth - gapPx * (cols - 1)) / cols);
+  const estimatedRowHeight =
+    viewMode === 'grid' ? Math.round(cardWidth * 1.5 + 64 + gapPx) : 156;
+  const totalRows = Math.ceil(filteredItems.length / cols);
+
+  const { containerRef, startIndex, endIndex, paddingTop, paddingBottom } = useWindowRowVirtualizer({
+    rowCount: totalRows,
+    rowHeight: estimatedRowHeight,
+    overscan: 3,
+  });
+
+  const visibleRows = useMemo(() => {
+    const rows: MediaItem[][] = [];
+    for (let r = startIndex; r < endIndex; r++) {
+      rows.push(filteredItems.slice(r * cols, (r + 1) * cols));
+    }
+    return rows;
+  }, [filteredItems, startIndex, endIndex, cols]);
+
+  if (discoverLoading && baseItems.length === 0) {
+    return (
+      <div className="pb-24">
+        <HeroSkeleton />
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-8 pt-6">
+          <GridSkeleton count={12} />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="pb-24">
+      <HeroBanner
+        items={heroItems}
+        onPlay={(item, src) => onPlayMedia(item, src)}
+        onOpenDetail={onSelectMedia}
+        onAmbientChange={onAmbientChange}
+      />
+
+      <div ref={widthMeasureRef} className="max-w-[1440px] mx-auto px-4 sm:px-8 pt-4 space-y-5">
+        {onOpenTmdbSettings && <KeylessSpanishBanner onOpenTmdbSettings={onOpenTmdbSettings} />}
+
+        {/* Availability Scope Toggle + Quick Upcoming Link */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div
+            role="group"
+            aria-label="Ámbito del catálogo"
+            className="inline-flex items-center gap-1 bg-[#121620] p-1 rounded-xl border border-white/[0.08]"
+          >
+            <button
+              type="button"
+              onClick={() => setAvailabilityScope('all')}
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                availabilityScope === 'all'
+                  ? 'bg-white text-[#090B10]'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              Todo el catálogo real ({baseItems.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setAvailabilityScope('mine')}
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                availabilityScope === 'mine'
+                  ? 'bg-white text-[#090B10]'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              Solo disponibles en mis fuentes ({availableInMineCount})
+            </button>
+          </div>
+
+          {onOpenUpcoming && (
+            <button
+              type="button"
+              onClick={onOpenUpcoming}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-amber-400/10 hover:bg-amber-400/20 border border-amber-400/25 text-xs font-semibold text-amber-200 transition-colors cursor-pointer"
+            >
+              <CalendarClock className="w-3.5 h-3.5 text-amber-300" />
+              <span>Ver próximos estrenos</span>
+            </button>
+          )}
+        </div>
+
+        {/* Source Quick Tabs + Search + Density */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar bg-[#121620] p-1 rounded-xl border border-white/[0.08] w-fit max-w-full">
+            {SOURCE_TABS.map((tab) => {
+              const active = sourceType === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setSourceType(tab.id);
+                    if (tab.id !== 'all') setAvailabilityScope('mine');
+                  }}
+                  className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active ? 'bg-white text-[#090B10]' : 'text-slate-300 hover:text-white hover:bg-white/[0.06]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <div className="relative flex-1 sm:flex-initial">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={kind === 'movie' ? 'Filtrar películas...' : 'Filtrar series...'}
+                aria-label={kind === 'movie' ? 'Filtrar películas' : 'Filtrar series'}
+                className="w-full sm:w-56 pl-9 pr-3 py-2 rounded-xl bg-[#121620] border border-white/[0.08] text-xs text-white placeholder:text-slate-500 focus:border-white/30"
+              />
+            </div>
+
+            <div className="flex items-center gap-1 bg-[#121620] p-1 rounded-xl border border-white/[0.08]">
+              <button
+                type="button"
+                onClick={() => {
+                  setViewMode('grid');
+                  setGridDensity('sm');
+                }}
+                aria-label="Cuadrícula compacta"
+                title="Pósteres pequeños"
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                  viewMode === 'grid' && gridDensity === 'sm'
+                    ? 'bg-white text-[#090B10]'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <Grid3x3 className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setViewMode('grid');
+                  setGridDensity('md');
+                }}
+                aria-label="Cuadrícula mediana"
+                title="Pósteres medianos"
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                  viewMode === 'grid' && gridDensity === 'md'
+                    ? 'bg-white text-[#090B10]'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <LayoutGrid className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setViewMode('grid');
+                  setGridDensity('lg');
+                }}
+                aria-label="Cuadrícula grande"
+                title="Pósteres grandes"
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                  viewMode === 'grid' && gridDensity === 'lg'
+                    ? 'bg-white text-[#090B10]'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <Grid2x2 className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('list')}
+                aria-label="Vista de lista detallada"
+                title="Vista de lista"
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                  viewMode === 'list' ? 'bg-white text-[#090B10]' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <List className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Plex-style Combinable Filters & Sorting Bar */}
+        <div className="flex flex-wrap items-center gap-2.5 p-3.5 rounded-xl bg-[#121620] border border-white/[0.08]">
+          <select
+            aria-label="Filtrar por género"
+            value={genre}
+            onChange={(e) => setGenre(e.target.value)}
+            className="bg-[#090B10] border border-white/10 rounded-lg px-3 py-1.5 text-xs text-slate-200 cursor-pointer"
+          >
+            <option value="all">Género: Todos</option>
+            {availableGenres.map((g) => (
+              <option key={g} value={g}>
+                {g}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filtrar por año"
+            value={year}
+            onChange={(e) => setYear(e.target.value)}
+            className="bg-[#090B10] border border-white/10 rounded-lg px-3 py-1.5 text-xs text-slate-200 cursor-pointer"
+          >
+            <option value="all">Año: Todos</option>
+            {availableYears.map((y) => (
+              <option key={y} value={y}>
+                {y}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filtrar por calidad"
+            value={quality}
+            onChange={(e) => setQuality(e.target.value as 'all' | '4K' | 'HD')}
+            className="bg-[#090B10] border border-white/10 rounded-lg px-3 py-1.5 text-xs text-slate-200 cursor-pointer"
+          >
+            <option value="all">Calidad: Todas</option>
+            <option value="4K">4K / 4K HDR</option>
+            <option value="HD">HD (1080p / 720p)</option>
+          </select>
+
+          <select
+            aria-label="Filtrar por estado"
+            value={status}
+            onChange={(e) => setStatus(e.target.value as 'all' | 'unwatched' | 'watched' | 'in_progress')}
+            className="bg-[#090B10] border border-white/10 rounded-lg px-3 py-1.5 text-xs text-slate-200 cursor-pointer"
+          >
+            <option value="all">Estado: Todos</option>
+            <option value="unwatched">No vistas</option>
+            <option value="in_progress">En curso</option>
+            <option value="watched">Vistas</option>
+          </select>
+
+          <select
+            aria-label="Filtrar por colección"
+            value={collectionId}
+            onChange={(e) => setCollectionId(e.target.value)}
+            className="bg-[#090B10] border border-white/10 rounded-lg px-3 py-1.5 text-xs text-slate-200 cursor-pointer"
+          >
+            <option value="all">Colección: Todas</option>
+            {activeProfile.collections.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+
+          <div className="flex-1" />
+
+          <select
+            aria-label="Ordenar resultados"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as LibrarySortBy)}
+            className="bg-[#090B10] border border-white/10 rounded-lg px-3 py-1.5 text-xs text-white font-medium cursor-pointer"
+          >
+            <option value="popularity">Orden: Popularidad</option>
+            <option value="year_desc">Año de estreno</option>
+            <option value="rating_desc">Valoración</option>
+            <option value="title_asc">Título (A–Z)</option>
+            <option value="title_desc">Título (Z–A)</option>
+            <option value="duration_desc">Duración</option>
+            <option value="added">Recién añadidas</option>
+          </select>
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs text-sky-300 hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Limpiar</span>
+            </button>
+          )}
+        </div>
+
+        {/* Results count */}
+        <div className="flex items-center justify-between text-xs text-slate-400">
+          <span className="font-mono tabular-nums">
+            {filteredItems.length}{' '}
+            {kind === 'movie'
+              ? filteredItems.length === 1
+                ? 'película'
+                : 'películas'
+              : filteredItems.length === 1
+              ? 'serie'
+              : 'series'}
+          </span>
+          <span>Emparejamiento automático con tus fuentes</span>
+        </div>
+
+        {/* Empty State or Virtualized Grid/List */}
+        {filteredItems.length === 0 ? (
+          <div className="rounded-2xl bg-[#121620] border border-white/[0.08] p-12 text-center">
+            <h3 className="font-display text-lg font-semibold text-white mb-2">
+              {availabilityScope === 'mine' && availableInMineCount === 0
+                ? 'Aún no hay títulos emparejados con tus fuentes'
+                : 'No hay resultados con los filtros actuales'}
+            </h3>
+            <p className="text-sm text-slate-400 mb-5 max-w-md mx-auto">
+              {availabilityScope === 'mine' && availableInMineCount === 0
+                ? 'Conecta tu servidor Plex, listas IPTV VOD, addons de Stremio o añade títulos en Catálogo Propio para verlos aquí.'
+                : 'Prueba a cambiar los filtros o mostrar todo el catálogo real.'}
+            </p>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="px-4 py-2 rounded-xl bg-white text-[#090B10] text-xs font-semibold hover:bg-slate-200 transition-colors cursor-pointer"
+              >
+                Mostrar todo el catálogo real
+              </button>
+            )}
+          </div>
+        ) : (
+          <div ref={containerRef} data-testid="virtualized-library-container">
+            {paddingTop > 0 && <div style={{ height: `${paddingTop}px` }} aria-hidden="true" />}
+
+            {viewMode === 'grid' ? (
+              <div className="space-y-4 sm:space-y-5">
+                {visibleRows.map((rowItems, rowOffset) => (
+                  <div
+                    key={`row-${startIndex + rowOffset}`}
+                    className="grid gap-4 sm:gap-5"
+                    style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
+                  >
+                    {rowItems.map((item) => {
+                      const isWatched = activeProfile.watchedMediaIds.includes(item.id);
+                      const prog = activeProfile.progress[item.id];
+                      const pct =
+                        prog && !prog.completed && prog.durationSec > 0
+                          ? Math.min(100, Math.round((prog.currentTimeSec / prog.durationSec) * 100))
+                          : 0;
+                      return (
+                        <LibraryPosterCard
+                          key={item.id}
+                          item={item}
+                          isWatched={isWatched}
+                          progressPct={pct}
+                          tmdbApiKey={state.settings.tmdbApiKey}
+                          language={state.settings.language || 'es-ES'}
+                          region={state.settings.region || 'ES'}
+                          onEnriched={enrichMediaItem}
+                          onSelectMedia={onSelectMedia}
+                          onAmbientChange={onAmbientChange}
+                        />
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {visibleRows.map((rowItems) => {
+                  const item = rowItems[0];
+                  if (!item) return null;
+                  const bestSrc = item.sources[0];
+                  const isWatched = activeProfile.watchedMediaIds.includes(item.id);
+                  return (
+                    <div
+                      key={item.id}
+                      onMouseEnter={() => onAmbientChange(item.ambientColor)}
+                      className="flex flex-col sm:flex-row sm:items-center gap-4 p-3.5 rounded-xl bg-[#121620] border border-white/[0.08] hover:border-white/25 transition-colors"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onSelectMedia(item)}
+                        className="w-20 aspect-[2/3] rounded-lg overflow-hidden shrink-0 bg-[#090B10] cursor-pointer"
+                      >
+                        <MediaArtwork
+                          src={item.poster}
+                          alt={item.title}
+                          title={item.title}
+                          palette={item.artworkPalette}
+                          variant="thumb"
+                          showTitleOnFallback={false}
+                        />
+                      </button>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => onSelectMedia(item)}
+                            className="font-display text-base font-bold text-white hover:text-sky-300 transition-colors truncate cursor-pointer"
+                          >
+                            {item.title}
+                          </button>
+                          {bestSrc && (
+                            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300">
+                              {formatSourceCornerBadge(bestSrc)}
+                            </span>
+                          )}
+                          {isWatched && <span className="text-xs text-emerald-400 font-medium">Visto</span>}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 mt-1">
+                          <span className="font-mono tabular-nums">{item.year}</span>
+                          {item.durationMinutes > 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono tabular-nums">{formatDurationMinutes(item.durationMinutes)}</span>
+                            </>
+                          )}
+                          {item.rating > 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-amber-400 font-mono tabular-nums">★ {item.rating.toFixed(1)}</span>
+                            </>
+                          )}
+                          <span aria-hidden="true">·</span>
+                          <span>{item.genres.join(', ')}</span>
+                        </div>
+                        <p className="text-xs text-slate-400 mt-1.5 line-clamp-2">{item.synopsis}</p>
+                        {item.sources.length > 0 && (
+                          <div className="text-[11px] text-slate-300 mt-2">
+                            Fuentes:{' '}
+                            {item.sources.map((s, idx) => (
+                              <React.Fragment key={s.id}>
+                                {idx > 0 && ' · '}
+                                <span style={{ color: SOURCE_TYPE_META[s.sourceType].color }} className="font-medium">
+                                  {s.serverName} ({s.quality})
+                                </span>
+                              </React.Fragment>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {bestSrc ? (
+                          <button
+                            type="button"
+                            onClick={() => onPlayMedia(item, bestSrc)}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-white text-[#090B10] text-xs font-semibold hover:bg-slate-200 transition-colors cursor-pointer"
+                          >
+                            <Play className="w-3.5 h-3.5 fill-current" />
+                            <span>Reproducir</span>
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          onClick={() => onSelectMedia(item)}
+                          className={`px-3 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                            bestSrc
+                              ? 'bg-white/[0.07] hover:bg-white/[0.14] text-slate-200'
+                              : 'bg-white text-[#090B10] hover:bg-slate-200'
+                          }`}
+                        >
+                          {bestSrc ? 'Ficha' : 'Ver disponibilidad'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {paddingBottom > 0 && <div style={{ height: `${paddingBottom}px` }} aria-hidden="true" />}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

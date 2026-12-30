@@ -1,0 +1,452 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { AuthGateScreen } from './components/AuthGateScreen';
+import { DetailModal } from './components/DetailModal';
+import { GlobalSearchModal } from './components/GlobalSearchModal';
+import { HomeView } from './components/HomeView';
+import { LandingPage } from './components/LandingPage';
+import { LibraryView } from './components/LibraryView';
+import { LiveTvView } from './components/LiveTvView';
+import { MobileBottomNav } from './components/MobileBottomNav';
+import { MyListView } from './components/MyListView';
+import { OfflineIndicator } from './components/PWAInstallPrompt';
+import { PinLockModal } from './components/PinLockModal';
+import { SourcesSettingsModal, type ModalTab } from './components/SourcesSettingsModal';
+import { TopNav } from './components/TopNav';
+import { TvLinkModal } from './components/TvLinkModal';
+import { UpcomingView } from './components/UpcomingView';
+import { VideoPlayerModal } from './components/VideoPlayerModal';
+import { AuthProvider, useAuth } from './context/AuthContext';
+import { MediaStoreProvider, useMediaStore } from './context/MediaStore';
+import { PlatformProvider, usePlatform } from './context/PlatformContext';
+import { isPinEnabled } from './services/pinLockService';
+import type { Episode, LiveChannel, MediaItem, NavTab, PlaybackSession, StreamSource } from './types/media';
+
+function readInitialLinkCode(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const url = new URL(window.location.href);
+    const code = url.searchParams.get('code');
+    if (url.pathname.includes('/link') && code && code.trim().length >= 4) {
+      return code.trim().toUpperCase();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function shouldOpenWebAppDirectly(): boolean {
+  if (Capacitor.isNativePlatform()) return true;
+  if (typeof window === 'undefined') return true;
+  try {
+    const url = new URL(window.location.href);
+    if (url.pathname.includes('/link') && url.searchParams.get('code')) return true;
+    const appParam = url.searchParams.get('app');
+    if (appParam === '1' || appParam === 'true') return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+const OmniStreamShell: React.FC = () => {
+  const {
+    loading: authLoading,
+    user,
+    localPreviewActive,
+    e2eeStatus,
+    pullCloudVault,
+  } = useAuth();
+  const { isTv, isMobile, registerBackHandler } = usePlatform();
+  const { recordChannelWatch, getSmartOrderedSources, applyRemoteVault } = useMediaStore();
+
+  const [showAppShell, setShowAppShell] = useState<boolean>(() => shouldOpenWebAppDirectly());
+  const [activeTab, setActiveTab] = useState<NavTab>(() => (Capacitor.isNativePlatform() ? 'live' : 'home'));
+  const [ambientColor, setAmbientColor] = useState<string>('#38bdf8');
+  const [scrolled, setScrolled] = useState(false);
+
+  const [detailItem, setDetailItem] = useState<MediaItem | null>(null);
+  const [playbackSession, setPlaybackSession] = useState<PlaybackSession | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [sourcesInitialTab, setSourcesInitialTab] = useState<ModalTab>('plex');
+  const [sourcesFocusTmdb, setSourcesFocusTmdb] = useState(false);
+  const [liveInitialMode, setLiveInitialMode] = useState<'epg' | 'multi2' | 'multi4'>('epg');
+  const [liveInitialChannelId, setLiveInitialChannelId] = useState<string | undefined>(undefined);
+  const [liveInitialSourceId, setLiveInitialSourceId] = useState<string | undefined>(undefined);
+
+  // TV Pairing (/link?code=XXXXXX) & PIN gate
+  const [pendingLinkCode, setPendingLinkCode] = useState<string | null>(() => readInitialLinkCode());
+  const [tvLinkOpen, setTvLinkOpen] = useState(false);
+  const [pinGate, setPinGate] = useState<{ reason: string; action: () => void } | null>(null);
+
+  const cloudPulledForUserRef = useRef<string | null>(null);
+
+  // Open TvLinkModal automatically when arriving via QR /link?code=XXXXXX after login
+  useEffect(() => {
+    if (user && pendingLinkCode) {
+      setTvLinkOpen(true);
+    }
+  }, [user, pendingLinkCode]);
+
+  // Auto-pull & merge E2EE cloud vault once authenticated with unlocked non-extractable key
+  useEffect(() => {
+    if (!user?.id || e2eeStatus !== 'unlocked') return;
+    if (cloudPulledForUserRef.current === user.id) return;
+    cloudPulledForUserRef.current = user.id;
+
+    void pullCloudVault().then((res) => {
+      if (res.ok && res.payload) {
+        applyRemoteVault(res.payload);
+      }
+    });
+  }, [user?.id, e2eeStatus, pullCloudVault, applyRemoteVault]);
+
+  // Reset cloud pull guard when user signs out
+  useEffect(() => {
+    if (!user) {
+      cloudPulledForUserRef.current = null;
+    }
+  }, [user]);
+
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 24);
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  // Global keyboard shortcuts (Ctrl+K / Cmd+K search)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Tiered Android hardware Back button handler (Player > Modals > Non-home tab > Double-press Exit)
+  useEffect(() => {
+    return registerBackHandler(() => {
+      if (playbackSession) {
+        setPlaybackSession(null);
+        return true;
+      }
+      if (pinGate) {
+        setPinGate(null);
+        return true;
+      }
+      if (tvLinkOpen) {
+        setTvLinkOpen(false);
+        return true;
+      }
+      if (sourcesOpen) {
+        setSourcesOpen(false);
+        return true;
+      }
+      if (searchOpen) {
+        setSearchOpen(false);
+        return true;
+      }
+      if (detailItem) {
+        setDetailItem(null);
+        return true;
+      }
+      if (activeTab !== 'home') {
+        setActiveTab('home');
+        return true;
+      }
+      return false;
+    });
+  }, [registerBackHandler, playbackSession, pinGate, tvLinkOpen, sourcesOpen, searchOpen, detailItem, activeTab]);
+
+  const requestPinProtectedAction = useCallback((action: () => void, reason = 'Acceso protegido por PIN') => {
+    if (isPinEnabled()) {
+      setPinGate({ reason, action });
+    } else {
+      action();
+    }
+  }, []);
+
+  const openSourcesModal = useCallback(
+    (tab: ModalTab = 'plex', focusTmdb = false) => {
+      requestPinProtectedAction(() => {
+        setSourcesInitialTab(tab);
+        setSourcesFocusTmdb(focusTmdb);
+        setSourcesOpen(true);
+      }, 'Abrir Fuentes y Ajustes');
+    },
+    [requestPinProtectedAction]
+  );
+
+  // On web browsers, present the clean explanatory landing page + Android APK download first.
+  // Inside the native Android APK (Capacitor.isNativePlatform() === true), launch straight into the app!
+  if (!showAppShell && !Capacitor.isNativePlatform()) {
+    return <LandingPage onEnterWebPreview={() => setShowAppShell(true)} />;
+  }
+
+  // Loading splash while Supabase checks persisted session
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-[#090B10] flex flex-col items-center justify-center gap-4 text-slate-300">
+        <div className="w-12 h-12 rounded-2xl bg-white text-[#090B10] flex items-center justify-center font-display font-extrabold text-xl">
+          O
+        </div>
+        <div className="text-sm font-medium text-slate-400">Verificando sesión segura...</div>
+      </div>
+    );
+  }
+
+  // Mandatory Auth Gate before loading content (except explicit local preview when Supabase env vars aren't configured yet)
+  if (!user && !localPreviewActive) {
+    return <AuthGateScreen />;
+  }
+
+  const handlePlayMedia = (item: MediaItem, source?: StreamSource, episode?: Episode) => {
+    const targetEpisode = episode || (item.kind === 'series' ? item.episodes?.[0] : undefined);
+    const ranked = getSmartOrderedSources(targetEpisode?.sources?.length ? targetEpisode.sources : item.sources);
+    const targetSource = source || ranked[0];
+    if (!targetSource) {
+      setDetailItem(item);
+      return;
+    }
+    setDetailItem(null);
+    setPlaybackSession({
+      mode: 'vod',
+      mediaItem: item,
+      episode: targetEpisode,
+      streamSource: targetSource,
+    });
+  };
+
+  const handlePlayChannel = (channel: LiveChannel) => {
+    recordChannelWatch(channel.id);
+    setPlaybackSession({
+      mode: 'live',
+      channel,
+    });
+  };
+
+  const handleOpenMultiviewFromPlayer = (channelId: string) => {
+    setLiveInitialChannelId(channelId);
+    setLiveInitialMode('multi4');
+    setActiveTab('live');
+  };
+
+  const handleSelectTab = (tab: NavTab) => {
+    setActiveTab(tab);
+    if (tab === 'live') setLiveInitialMode('epg');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  return (
+    <div
+      className={`min-h-screen bg-[#090B10] text-slate-100 relative overflow-x-hidden ${
+        isTv ? 'tv-overscan-root' : ''
+      } ${isMobile ? 'mobile-safe-root' : ''}`}
+    >
+      {/* Dynamic Ambient Glow behind top viewport */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-x-0 top-0 h-[560px] z-0 transition-all duration-700"
+        style={{
+          background: `radial-gradient(ellipse 75% 55% at 50% -10%, ${ambientColor}33 0%, ${ambientColor}12 42%, transparent 78%)`,
+        }}
+      />
+
+      <OfflineIndicator />
+
+      <TopNav
+        activeTab={activeTab}
+        onSelectTab={handleSelectTab}
+        onOpenSearch={() => setSearchOpen(true)}
+        onOpenSources={() => openSourcesModal('plex')}
+        onOpenTvLink={user ? () => setTvLinkOpen(true) : undefined}
+        onRequestPinUnlock={requestPinProtectedAction}
+        scrolled={scrolled}
+      />
+
+      <main className="relative z-10">
+        {activeTab === 'home' && (
+          <HomeView
+            onSelectMedia={(item) => setDetailItem(item)}
+            onPlayMedia={handlePlayMedia}
+            onPlayChannel={handlePlayChannel}
+            onOpenLiveTv={() => {
+              setLiveInitialMode('epg');
+              setActiveTab('live');
+            }}
+            onOpenUpcoming={() => {
+              setActiveTab('upcoming');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onOpenTmdbSettings={() => openSourcesModal('settings', true)}
+            onAmbientChange={setAmbientColor}
+          />
+        )}
+
+        {activeTab === 'movies' && (
+          <LibraryView
+            kind="movie"
+            onSelectMedia={(item) => setDetailItem(item)}
+            onPlayMedia={handlePlayMedia}
+            onOpenUpcoming={() => {
+              setActiveTab('upcoming');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onOpenTmdbSettings={() => openSourcesModal('settings', true)}
+            onAmbientChange={setAmbientColor}
+          />
+        )}
+
+        {activeTab === 'series' && (
+          <LibraryView
+            kind="series"
+            onSelectMedia={(item) => setDetailItem(item)}
+            onPlayMedia={handlePlayMedia}
+            onOpenUpcoming={() => {
+              setActiveTab('upcoming');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onOpenTmdbSettings={() => openSourcesModal('settings', true)}
+            onAmbientChange={setAmbientColor}
+          />
+        )}
+
+        {activeTab === 'upcoming' && (
+          <UpcomingView
+            onSelectMedia={(item) => setDetailItem(item)}
+            onOpenSettings={() => openSourcesModal('settings', true)}
+            onAmbientChange={setAmbientColor}
+          />
+        )}
+
+        {activeTab === 'live' && (
+          <LiveTvView
+            onOpenFullscreen={handlePlayChannel}
+            initialMode={liveInitialMode}
+            initialChannelId={liveInitialChannelId}
+            initialSourceId={liveInitialSourceId}
+            onOpenAddPlaylist={() => openSourcesModal('iptv')}
+            onRequestPinUnlock={requestPinProtectedAction}
+          />
+        )}
+
+        {activeTab === 'mylist' && (
+          <MyListView
+            onSelectMedia={(item) => setDetailItem(item)}
+            onPlayMedia={handlePlayMedia}
+          />
+        )}
+      </main>
+
+      {/* Tactile fixed bottom navigation strictly in Mobile mode */}
+      {isMobile && (
+        <MobileBottomNav
+          activeTab={activeTab}
+          onSelectTab={handleSelectTab}
+          onOpenSettings={() => openSourcesModal('settings')}
+        />
+      )}
+
+      {detailItem && (
+        <DetailModal
+          item={detailItem}
+          onClose={() => setDetailItem(null)}
+          onPlay={handlePlayMedia}
+          onOpenSettings={() => openSourcesModal('settings', true)}
+        />
+      )}
+
+      {playbackSession && (
+        <VideoPlayerModal
+          session={playbackSession}
+          onClose={() => setPlaybackSession(null)}
+          onUpdateSession={(next) => setPlaybackSession(next)}
+          onOpenMultiview={handleOpenMultiviewFromPlayer}
+        />
+      )}
+
+      {searchOpen && (
+        <GlobalSearchModal
+          onClose={() => setSearchOpen(false)}
+          onSelectMedia={(item) => setDetailItem(item)}
+          onSelectChannel={handlePlayChannel}
+        />
+      )}
+
+      {sourcesOpen && (
+        <SourcesSettingsModal
+          initialTab={sourcesInitialTab}
+          focusTmdbInput={sourcesFocusTmdb}
+          onClose={() => {
+            setSourcesOpen(false);
+            setSourcesFocusTmdb(false);
+          }}
+          onOpenLivePlaylist={(sourceId, firstChannelId) => {
+            setSourcesOpen(false);
+            setSourcesFocusTmdb(false);
+            setLiveInitialSourceId(sourceId);
+            setLiveInitialChannelId(firstChannelId);
+            setLiveInitialMode('epg');
+            setActiveTab('live');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          onOpenTvLink={
+            user
+              ? () => {
+                  setSourcesOpen(false);
+                  setSourcesFocusTmdb(false);
+                  setTvLinkOpen(true);
+                }
+              : undefined
+          }
+        />
+      )}
+
+      {tvLinkOpen && (
+        <TvLinkModal
+          initialCode={pendingLinkCode || ''}
+          onClose={() => {
+            setTvLinkOpen(false);
+            if (pendingLinkCode) {
+              setPendingLinkCode(null);
+              try {
+                window.history.replaceState({}, '', '/');
+              } catch {
+                // ignore
+              }
+            }
+          }}
+        />
+      )}
+
+      {pinGate && (
+        <PinLockModal
+          title={pinGate.reason}
+          onClose={() => setPinGate(null)}
+          onUnlocked={() => {
+            const fn = pinGate.action;
+            setPinGate(null);
+            fn();
+          }}
+        />
+      )}
+    </div>
+  );
+};
+
+export default function App() {
+  return (
+    <PlatformProvider>
+      <AuthProvider>
+        <MediaStoreProvider>
+          <OmniStreamShell />
+        </MediaStoreProvider>
+      </AuthProvider>
+    </PlatformProvider>
+  );
+}

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#090B10"/>
+  <rect x="28" y="28" width="456" height="456" rx="92" fill="url(#bg)" stroke="#38BDF8" stroke-opacity="0.28" stroke-width="6"/>
+  <circle cx="256" cy="256" r="134" stroke="#F8FAFC" stroke-width="34"/>
+  <polygon points="234,202 312,256 234,310" fill="#38BDF8"/>
+  <defs>
+    <radialGradient id="bg" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(256 110) rotate(90) scale(410)">
+      <stop stop-color="#1E293B"/>
+      <stop offset="1" stop-color="#090B10"/>
+    </radialGradient>
+  </defs>
+</svg>

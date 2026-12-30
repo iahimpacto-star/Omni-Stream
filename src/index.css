@@ -1,0 +1,97 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html {
+    background-color: #090B10;
+    color: #F1F5F9;
+    font-family: var(--font-sans);
+    color-scheme: dark;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  /* Clean Google TV / Apple TV+ focus ring for keyboard & TV remote navigation */
+  *:focus-visible {
+    outline: 2px solid #F8FAFC;
+    outline-offset: 2px;
+  }
+}
+
+/* ============================================================================
+   Google TV (10-foot UI) overscan safe-area & high-contrast D-Pad focus
+   ============================================================================ */
+html[data-platform="tv"] {
+  font-size: 17px;
+}
+
+html[data-platform="tv"] .tv-overscan-root {
+  padding-left: 28px;
+  padding-right: 28px;
+  padding-bottom: 28px;
+}
+
+html[data-platform="tv"] *:focus,
+html[data-platform="tv"] *:focus-visible {
+  outline: 3px solid #38BDF8 !important;
+  outline-offset: 3px;
+  box-shadow: 0 0 0 6px rgba(56, 189, 248, 0.25);
+  transition: transform 140ms ease, box-shadow 140ms ease;
+}
+
+html[data-platform="tv"] button:focus,
+html[data-platform="tv"] [data-focusable="true"]:focus {
+  transform: scale(1.03);
+}
+
+/* Zero hover dependency on Google TV: keep focus/overlay controls accessible */
+html[data-platform="tv"] .group:focus-within .group-hover\:opacity-100 {
+  opacity: 1 !important;
+}
+
+/* ============================================================================
+   Mobile tactile safe-area padding for bottom bar & notches
+   ============================================================================ */
+html[data-platform="mobile"] .mobile-safe-root {
+  padding-bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
+}
+
+/* Smooth discrete custom scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
