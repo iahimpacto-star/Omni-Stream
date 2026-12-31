@@ -9,6 +9,11 @@ interface MobileBottomNavProps {
   onOpenSettings: () => void;
 }
 
+/**
+ * Exact NuvioMobile Floating Glass Capsule Bottom Navigation Bar
+ * (`FloatingNavigationBar.android.kt`: RoundedCornerShape(50), max-w 400dp,
+ * trackHeight 64dp, selectedSurface translucent pill indicator).
+ */
 export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   activeTab,
   onSelectTab,
@@ -29,17 +34,21 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
 
   return (
     <nav
+      data-testid="nuvio-mobile-floating-nav"
       aria-label="Navegación móvil inferior"
-      className="fixed inset-x-0 bottom-0 z-40 bg-[#07080B]/95 backdrop-blur-xl border-t border-white/[0.08]"
-      style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
+      className="fixed inset-x-0 bottom-0 z-40 pointer-events-none flex justify-center px-5"
+      style={{ paddingBottom: 'calc(0.65rem + env(safe-area-inset-bottom, 0px))' }}
     >
-      <div className="grid grid-cols-5 h-16 max-w-lg mx-auto px-1">
+      <div className="pointer-events-auto w-full max-w-[400px] h-[64px] rounded-full bg-[#181818]/88 backdrop-blur-2xl border border-white/[0.12] shadow-[0_14px_42px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(255,255,255,0.12)] px-1.5 grid grid-cols-5 items-center gap-0.5">
         {items.map((item) => {
           const Icon = item.icon;
           const active =
-            (item.id === 'home' && (activeTab === 'home' || activeTab === 'movies' || activeTab === 'series')) ||
+            (item.id === 'home' &&
+              (activeTab === 'home' || activeTab === 'movies' || activeTab === 'series')) ||
             (item.id === 'live' && activeTab === 'live') ||
             (item.id === 'mylist' && activeTab === 'mylist');
+          const isLiveActive = active && item.id === 'live';
+
           return (
             <button
               key={item.id}
@@ -50,16 +59,18 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                 else onSelectTab(item.id);
               }}
               aria-current={active ? 'page' : undefined}
-              className={`min-h-[44px] flex flex-col items-center justify-center gap-1 rounded-xl transition-colors cursor-pointer ${
-                active ? 'text-white' : 'text-slate-400 hover:text-slate-200'
+              className={`h-[50px] flex flex-col items-center justify-center gap-1 rounded-full transition-all duration-[220ms] ease-[cubic-bezier(0.2,0,0,1)] cursor-pointer ${
+                isLiveActive
+                  ? 'bg-[#E5A00D]/20 text-[#F59E0B]'
+                  : active
+                  ? 'bg-white/[0.15] text-[#F5F7F8]'
+                  : 'text-[#969CA3] hover:text-white'
               }`}
             >
-              <Icon
-                className={`w-5 h-5 ${
-                  active ? (item.id === 'live' ? 'text-amber-400' : 'text-white') : ''
-                }`}
-              />
-              <span className="text-[10px] font-medium leading-none tracking-tight">{item.label}</span>
+              <Icon className="w-[21px] h-[21px]" />
+              <span className="text-[11px] font-medium leading-none tracking-tight">
+                {item.label}
+              </span>
             </button>
           );
         })}

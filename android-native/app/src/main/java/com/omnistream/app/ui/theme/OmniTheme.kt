@@ -5,20 +5,25 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
-// Nuvio cinematic dark palette + Plex Live TV Amber (#F59E0B) accent
-val OmniBackground = Color(0xFF07080B)
-val OmniSurface = Color(0xFF10131C)
-val OmniSurfaceElevated = Color(0xFF171C28)
-val OmniTextPrimary = Color(0xFFF8FAFC)
-val OmniTextMuted = Color(0xFF94A3B8)
-val OmniLiveAmber = Color(0xFFF59E0B)
+// Exact NuvioTV Modern AppTheme.WHITE palette + Plex Live TV Amber (#E5A00D) exception
+val OmniBackground = Color(0xFF0D0D0D)
+val OmniSurfacePanel = Color(0xFF141414)
+val OmniSurface = Color(0xFF1A1A1A)
+val OmniSurfaceElevated = Color(0xFF242424)
+val OmniFocusBackground = Color(0xFF303030)
+val OmniFocusRing = Color(0xFFFFFFFF)
+val OmniTextPrimary = Color(0xFFFFFFFF)
+val OmniTextMuted = Color(0xFFB3B3B3)
+val OmniTextTertiary = Color(0xFF808080)
+val OmniRatingGold = Color(0xFFFFD700)
+val OmniLiveAmber = Color(0xFFE5A00D)
 val OmniSuccessEmerald = Color(0xFF34D399)
 
 private val OmniDarkColorScheme = darkColorScheme(
     primary = Color.White,
-    onPrimary = Color(0xFF07080B),
+    onPrimary = OmniBackground,
     secondary = OmniLiveAmber,
-    onSecondary = Color(0xFF07080B),
+    onSecondary = OmniBackground,
     background = OmniBackground,
     onBackground = OmniTextPrimary,
     surface = OmniSurface,

@@ -430,18 +430,18 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="Buscador universal"
-      className="fixed inset-0 z-50 flex items-start justify-center pt-6 sm:pt-12 px-4 bg-black/82 backdrop-blur-md"
+      className="fixed inset-0 z-50 flex items-start justify-center pt-5 sm:pt-12 px-4 bg-black/85 backdrop-blur-md"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-3xl rounded-2xl bg-[#101218] border border-white/15 shadow-2xl overflow-hidden">
+      <div className="w-full max-w-3xl rounded-[20px] bg-[#141414] border border-white/[0.12] shadow-[0_24px_72px_rgba(0,0,0,0.85)] overflow-hidden">
         {/* Search Input + Optional Voice Search */}
-        <div className="flex items-center gap-3 px-4 py-3.5 border-b border-white/[0.08]">
+        <div className="flex items-center gap-3 px-4 py-3.5 border-b border-white/[0.08] bg-[#1A1A1A]">
           {searchingRemote ? (
-            <Loader2 className="w-5 h-5 text-amber-400 animate-spin shrink-0" />
+            <Loader2 className="w-5 h-5 text-white animate-spin shrink-0" />
           ) : (
-            <Search className="w-5 h-5 text-slate-400 shrink-0" />
+            <Search className="w-5 h-5 text-[#808080] shrink-0" />
           )}
           <input
             ref={inputRef}
@@ -455,7 +455,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
             }}
             placeholder="Buscar títulos, actores, directores, géneros, canales o EPG..."
             aria-label="Buscar en todo el catálogo"
-            className="flex-1 bg-transparent text-sm sm:text-base text-white placeholder:text-slate-500 focus:outline-none"
+            className="flex-1 bg-transparent text-sm sm:text-base text-white placeholder:text-[#808080] focus:outline-none"
           />
           {voiceSupported && (
             <button
@@ -463,10 +463,10 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
               onClick={handleToggleVoice}
               title={listeningVoice ? 'Detener dictado' : 'Buscar por voz (Castellano)'}
               aria-label="Buscar por voz"
-              className={`p-2 rounded-lg transition-colors cursor-pointer ${
+              className={`p-2 rounded-full transition-colors cursor-pointer ${
                 listeningVoice
                   ? 'bg-rose-500/20 text-rose-300 border border-rose-400/40'
-                  : 'text-slate-400 hover:text-white hover:bg-white/10'
+                  : 'text-[#B3B3B3] hover:text-white hover:bg-[#303030]'
               }`}
             >
               {listeningVoice ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
@@ -476,7 +476,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Cerrar buscador"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
+            className="p-1.5 rounded-full text-[#B3B3B3] hover:text-white hover:bg-[#303030] cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -484,14 +484,14 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
 
         {/* Recent Search History */}
         {!trimmed && searchHistory.length > 0 && (
-          <div className="px-4 py-2 border-b border-white/[0.06] flex items-center gap-2 overflow-x-auto no-scrollbar">
-            <Clock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+          <div className="px-4 py-2.5 border-b border-white/[0.06] flex items-center gap-2 overflow-x-auto no-scrollbar">
+            <Clock className="w-3.5 h-3.5 text-[#808080] shrink-0" />
             {searchHistory.map((term) => (
               <button
                 key={term}
                 type="button"
                 onClick={() => setQuery(term)}
-                className="px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/12 text-xs text-slate-300 whitespace-nowrap shrink-0 cursor-pointer"
+                className="px-3 py-1 rounded-full bg-[#242424] hover:bg-[#303030] text-xs text-[#E6E6E6] whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {term}
               </button>
@@ -500,7 +500,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
               type="button"
               onClick={clearSearchHistory}
               title="Limpiar historial"
-              className="ml-auto inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] text-slate-400 hover:text-rose-300 whitespace-nowrap shrink-0 cursor-pointer"
+              className="ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] text-[#808080] hover:text-rose-300 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Trash2 className="w-3 h-3" />
               <span>Limpiar</span>
@@ -509,7 +509,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
         )}
 
         {/* Combinable Multi-Filters & Sort */}
-        <div className="px-4 py-2.5 border-b border-white/[0.06] space-y-2">
+        <div className="px-4 py-2.5 border-b border-white/[0.06] space-y-2 bg-[#141414]">
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
@@ -524,10 +524,10 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                 key={id}
                 type="button"
                 onClick={() => setTypeFilter(id)}
-                className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                className={`px-3 py-1 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
                   typeFilter === id
-                    ? 'bg-white text-[#07080B]'
-                    : 'bg-white/[0.06] text-slate-300 hover:bg-white/12 hover:text-white'
+                    ? 'bg-white text-[#0D0D0D]'
+                    : 'bg-[#242424] text-[#B3B3B3] hover:bg-[#303030] hover:text-white'
                 }`}
               >
                 {label}
@@ -548,10 +548,10 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                 key={id}
                 type="button"
                 onClick={() => setProviderFilter(id)}
-                className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                className={`px-3 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer ${
                   providerFilter === id
-                    ? 'bg-sky-400/20 text-sky-200 border border-sky-400/40'
-                    : 'bg-white/[0.05] text-slate-300 hover:bg-white/10'
+                    ? 'bg-white/20 text-white border border-white/40'
+                    : 'bg-[#1A1A1A] text-[#B3B3B3] hover:bg-[#303030] hover:text-white'
                 }`}
               >
                 {label}
@@ -564,31 +564,31 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
               aria-label="Filtrar por resolución"
               value={qualityFilter}
               onChange={(e) => setQualityFilter(e.target.value as QualityFilter)}
-              className="px-2.5 py-1 rounded-lg bg-white/[0.06] border border-white/10 text-slate-200 text-xs focus:outline-none cursor-pointer"
+              className="px-3 py-1 rounded-full bg-[#1A1A1A] border border-white/[0.1] text-[#E6E6E6] text-xs focus:outline-none cursor-pointer"
             >
-              <option value="all" className="bg-[#101218]">Resolución: Todas</option>
-              <option value="4k" className="bg-[#101218]">Solo 4K</option>
-              <option value="1080p" className="bg-[#101218]">Solo 1080p</option>
+              <option value="all" className="bg-[#141414]">Resolución: Todas</option>
+              <option value="4k" className="bg-[#141414]">Solo 4K</option>
+              <option value="1080p" className="bg-[#141414]">Solo 1080p</option>
             </select>
 
             <select
               aria-label="Filtrar por estado de visionado"
               value={watchedFilter}
               onChange={(e) => setWatchedFilter(e.target.value as WatchedFilter)}
-              className="px-2.5 py-1 rounded-lg bg-white/[0.06] border border-white/10 text-slate-200 text-xs focus:outline-none cursor-pointer"
+              className="px-3 py-1 rounded-full bg-[#1A1A1A] border border-white/[0.1] text-[#E6E6E6] text-xs focus:outline-none cursor-pointer"
             >
-              <option value="all" className="bg-[#101218]">Estado: Todos</option>
-              <option value="unwatched" className="bg-[#101218]">Pendientes</option>
-              <option value="watched" className="bg-[#101218]">Vistos</option>
+              <option value="all" className="bg-[#141414]">Estado: Todos</option>
+              <option value="unwatched" className="bg-[#141414]">Pendientes</option>
+              <option value="watched" className="bg-[#141414]">Vistos</option>
             </select>
 
             <button
               type="button"
               onClick={() => setOnlyCastilian((v) => !v)}
-              className={`px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer ${
+              className={`px-3 py-1 rounded-full text-xs font-medium cursor-pointer ${
                 onlyCastilian
-                  ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'
-                  : 'bg-white/[0.05] text-slate-300 hover:bg-white/10'
+                  ? 'bg-white text-[#0D0D0D] font-semibold'
+                  : 'bg-[#1A1A1A] text-[#B3B3B3] hover:bg-[#303030] hover:text-white'
               }`}
             >
               Castellano
@@ -597,34 +597,34 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
             <button
               type="button"
               onClick={() => setOnlyAvailable((v) => !v)}
-              className={`px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer ${
+              className={`px-3 py-1 rounded-full text-xs font-medium cursor-pointer ${
                 onlyAvailable
-                  ? 'bg-amber-500/20 text-amber-200 border border-amber-400/40'
-                  : 'bg-white/[0.05] text-slate-300 hover:bg-white/10'
+                  ? 'bg-white text-[#0D0D0D] font-semibold'
+                  : 'bg-[#1A1A1A] text-[#B3B3B3] hover:bg-[#303030] hover:text-white'
               }`}
             >
               Disponibles
             </button>
 
-            <div className="ml-auto inline-flex items-center gap-1.5 text-slate-400">
+            <div className="ml-auto inline-flex items-center gap-1.5 text-[#808080]">
               <ArrowDownUp className="w-3.5 h-3.5" />
               <select
                 aria-label="Ordenar resultados"
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value as SortOption)}
-                className="px-2.5 py-1 rounded-lg bg-white/[0.06] border border-white/10 text-slate-200 text-xs focus:outline-none cursor-pointer"
+                className="px-3 py-1 rounded-full bg-[#1A1A1A] border border-white/[0.1] text-[#E6E6E6] text-xs focus:outline-none cursor-pointer"
               >
-                <option value="relevance" className="bg-[#101218]">Relevancia</option>
-                <option value="rating" className="bg-[#101218]">Mejor valoración</option>
-                <option value="year_desc" className="bg-[#101218]">Año de estreno</option>
-                <option value="recent" className="bg-[#101218]">Añadidos recientemente</option>
-                <option value="alpha" className="bg-[#101218]">Orden alfabético</option>
+                <option value="relevance" className="bg-[#141414]">Relevancia</option>
+                <option value="rating" className="bg-[#141414]">Mejor valoración</option>
+                <option value="year_desc" className="bg-[#141414]">Año de estreno</option>
+                <option value="recent" className="bg-[#141414]">Añadidos recientemente</option>
+                <option value="alpha" className="bg-[#141414]">Orden alfabético</option>
               </select>
             </div>
           </div>
         </div>
 
-        <div className="max-h-[62vh] overflow-y-auto p-4 space-y-5">
+        <div className="max-h-[62vh] overflow-y-auto p-4 space-y-5 bg-[#0D0D0D]">
           {typeFilter !== 'series' && typeFilter !== 'tv' && (
             <div>
               <div className="text-xs font-semibold text-slate-400 mb-2.5 flex items-center gap-1.5">

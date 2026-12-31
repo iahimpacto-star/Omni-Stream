@@ -7,6 +7,9 @@ on:
       - 'android-native/**'
       - '.github/workflows/build-native-android-apk.yml'
 
+permissions:
+  contents: write
+
 jobs:
   build-native-apk:
     runs-on: ubuntu-latest
@@ -36,8 +39,26 @@ jobs:
         working-directory: android-native
         run: gradle assembleDebug --no-daemon
 
-      - name: Upload OmniStream Native APK
+      - name: Prepare downloadable native APK filename
+        run: |
+          cp android-native/app/build/outputs/apk/debug/app-debug.apk OmniStream-Native-Kotlin.apk
+
+      - name: Upload OmniStream Native APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: OmniStream-Native-Kotlin-Debug-APK
-          path: android-native/app/build/outputs/apk/debug/*.apk
+          path: OmniStream-Native-Kotlin.apk
+
+      - name: Attach Native Kotlin APK to GitHub Releases (latest-apk)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="latest-apk"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" OmniStream-Native-Kotlin.apk --clobber
+          else
+            gh release create "$TAG" OmniStream-Native-Kotlin.apk \
+              --title "OmniStream Android APK (Móvil + Google TV)" \
+              --notes "APK de OmniStream descargable directamente desde la web." \
+              --latest
+          fi

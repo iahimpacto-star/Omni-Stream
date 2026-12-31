@@ -75,17 +75,27 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onEnterWebPreview }) =
             </a>
           </nav>
 
-          <a
-            href={directApkUrl}
-            download="OmniStream-Universal-TV-Mobile.apk"
-            target="_blank"
-            rel="noopener noreferrer"
-            data-testid="landing-nav-download-apk"
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white hover:bg-slate-200 text-[#090B10] text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer shrink-0"
-          >
-            <Download className="w-4 h-4" />
-            <span>Descargar APK</span>
-          </a>
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={onEnterWebPreview}
+              data-testid="landing-nav-open-web"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-white/15 hover:border-white/30 bg-white/[0.04] hover:bg-white/[0.08] text-slate-200 hover:text-white text-xs sm:text-sm font-medium transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <span>Abrir Web</span>
+            </button>
+            <a
+              href={directApkUrl}
+              download="OmniStream-Universal-TV-Mobile.apk"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="landing-nav-download-apk"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white hover:bg-slate-200 text-[#090B10] text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              <span>Descargar APK</span>
+            </a>
+          </div>
         </div>
       </header>
 
@@ -94,20 +104,20 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onEnterWebPreview }) =
         <section id="inicio" className="max-w-6xl mx-auto px-5 sm:px-8 pt-12 sm:pt-16 pb-16 sm:pb-24">
           <div className="max-w-3xl space-y-6">
             <p className="text-xs font-medium tracking-wide uppercase text-sky-400">
-              Android Móvil · Google TV · APK Universal
+              Web · Android Móvil · Android TV y Google TV
             </p>
 
             <h1 className="font-display text-[clamp(2.25rem,4.4vw,3.75rem)] font-bold tracking-tight leading-[1.06] text-white">
-              Tu televisión IPTV, cine y series en una sola app nativa para Android.
+              Plex, IPTV y Stremio unificados en la web y en tu app Android.
             </h1>
 
             <p className="text-base sm:text-lg text-slate-300 leading-relaxed max-w-2xl">
-              OmniStream reproduce tus listas M3U y Xtream Codes con guía EPG igual que TiviMate,
-              conectando directamente desde la IP de tu móvil o televisor sin proxies ni pasos extra.
-              Incluye también soporte para servidores Plex y complementos de Stremio.
+              Usa OmniStream directamente desde esta web o descarga el APK para móvil Android y
+              Google TV con conexión IPTV directa tipo TiviMate, guía EPG estilo Plex Live TV y
+              reproducción automática en castellano priorizando Plex → IPTV → Stremio.
             </p>
 
-            <div className="flex flex-wrap items-center gap-4 pt-2">
+            <div className="flex flex-wrap items-center gap-3.5 pt-2">
               <a
                 href={directApkUrl}
                 download="OmniStream-Universal-TV-Mobile.apk"
@@ -125,15 +135,23 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onEnterWebPreview }) =
                 type="button"
                 onClick={onEnterWebPreview}
                 data-testid="landing-open-web-preview"
-                className="inline-flex items-center gap-2 px-4 py-3.5 rounded-xl text-sm font-medium text-slate-300 hover:text-white border border-white/10 hover:border-white/25 transition-colors cursor-pointer"
+                className="inline-flex items-center gap-2 px-5 py-3.5 rounded-xl text-sm font-semibold text-white bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 hover:border-white/30 transition-colors cursor-pointer"
               >
-                <span>Abrir vista previa web</span>
+                <span>Abrir OmniStream Web</span>
                 <ArrowRight className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setApkModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-3 text-xs font-medium text-slate-400 hover:text-white transition-colors cursor-pointer"
+              >
+                <span>Opciones de descarga</span>
               </button>
             </div>
 
             <p className="text-xs text-slate-400 pt-1">
-              Archivo universal: OmniStream-Universal-TV-Mobile.apk · Compatible con Android 8.0+, Android TV y Google TV
+              Descarga directa desde la web: OmniStream-Universal-TV-Mobile.apk · Compatible con Android 8.0+, Android TV y Google TV
             </p>
           </div>
 
@@ -204,7 +222,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onEnterWebPreview }) =
                 </p>
               </div>
               <p className="text-xs text-slate-400 border-t border-white/[0.07] pt-4">
-                Zapping rápido · Favoritos · Multiview 2x y 4x
+                Zapping rápido · Agrupación 4K/FHD/HD · Puente EPG ↔ VOD · Recordatorios
               </p>
             </article>
 
@@ -216,16 +234,16 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onEnterWebPreview }) =
                   <Smartphone className="w-4 h-4 text-sky-400" />
                 </div>
                 <h3 className="font-display text-xl font-bold text-white tracking-tight">
-                  Plex, Stremio y VOD en castellano
+                  Prioridad Plex → IPTV → Stremio en castellano
                 </h3>
                 <p className="text-sm text-slate-300 leading-relaxed">
-                  Unifica tus películas y series de IPTV VOD, servidores Plex y addons Stremio en un
-                  solo catálogo con historial de reproducción, búsqueda global y sin registros
-                  obligatorios.
+                  Unifica tus películas y series en una sola ficha sin duplicados, selecciona
+                  automáticamente el audio en castellano de España con subtítulos desactivados por
+                  defecto y hace cambio automático de fuente conservando el minuto exacto si una falla.
                 </p>
               </div>
               <p className="text-xs text-slate-400 border-t border-white/[0.07] pt-4">
-                Almacenamiento local rápido · Sincronización E2EE opcional
+                Inicio personalizable (15 filas) · Sin IA · Cifrado local de credenciales
               </p>
             </article>
 

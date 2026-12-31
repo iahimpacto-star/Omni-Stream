@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { ArrowRight, Check, ChevronLeft, ChevronRight, Play, RotateCcw, X } from 'lucide-react';
 import { useMediaStore } from '../context/MediaStore';
 import type { MediaItem } from '../types/media';
@@ -10,6 +10,7 @@ interface MediaRowProps {
   subtitle?: string;
   items: MediaItem[];
   variant?: 'poster' | 'continue' | 'upcoming' | 'top10';
+  rowId?: string;
   actionLabel?: string;
   onActionClick?: () => void;
   onSelect: (item: MediaItem) => void;
@@ -21,11 +22,15 @@ interface MediaRowProps {
   onFocusItem?: (item: MediaItem) => void;
 }
 
+// Preserve horizontal scroll offsets per row across tab navigation (Nuvio Modern focus restoration)
+const savedRowScrollLeft = new Map<string, number>();
+
 export const MediaRow: React.FC<MediaRowProps> = ({
   title,
   subtitle,
   items,
   variant = 'poster',
+  rowId,
   actionLabel,
   onActionClick,
   onSelect,
@@ -39,6 +44,21 @@ export const MediaRow: React.FC<MediaRowProps> = ({
   const { state, activeProfile, getUnifiedProgress } = useMediaStore();
   const scrollRef = useRef<HTMLDivElement>(null);
   const lowPower = state.settings.performanceMode === 'performance';
+  const storageKey = rowId || title;
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const saved = savedRowScrollLeft.get(storageKey);
+    if (saved && saved > 0) {
+      el.scrollLeft = saved;
+    }
+    const onScroll = () => {
+      savedRowScrollLeft.set(storageKey, el.scrollLeft);
+    };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    return () => el.removeEventListener('scroll', onScroll);
+  }, [storageKey]);
 
   if (items.length === 0) return null;
 
@@ -52,13 +72,14 @@ export const MediaRow: React.FC<MediaRowProps> = ({
   };
 
   return (
-    <section className="relative group/row py-4">
-      <div className="max-w-[1440px] mx-auto px-4 sm:px-8 flex items-baseline justify-between gap-4 mb-3">
+    <section className="relative group/row py-3.5 sm:py-4">
+      {/* Row Header — exact NuvioTV SpacingTokens: headerBottom 14px, Title 18-20px SemiBold */}
+      <div className="max-w-[1680px] mx-auto px-4 sm:px-10 md:pl-[104px] md:pr-12 flex items-baseline justify-between gap-4 mb-3.5">
         <div>
-          <h2 className="font-display text-base sm:text-lg font-bold text-white tracking-tight">
+          <h2 className="text-[17px] sm:text-[20px] font-semibold text-white tracking-[-0.01em] leading-snug">
             {title}
           </h2>
-          {subtitle && <p className="text-xs text-slate-400 mt-0.5">{subtitle}</p>}
+          {subtitle && <p className="text-[12px] text-[#808080] mt-0.5">{subtitle}</p>}
         </div>
 
         <div className="flex items-center gap-3">
@@ -66,19 +87,19 @@ export const MediaRow: React.FC<MediaRowProps> = ({
             <button
               type="button"
               onClick={onActionClick}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-300 hover:text-white transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#B3B3B3] hover:text-white transition-colors cursor-pointer"
             >
               <span>{actionLabel}</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           )}
 
-          <div className="hidden sm:flex items-center gap-1.5 opacity-0 group-hover/row:opacity-100 focus-within:opacity-100 transition-opacity">
+          <div className="hidden sm:flex items-center gap-1.5 opacity-0 group-hover/row:opacity-100 focus-within:opacity-100 transition-opacity duration-150">
             <button
               type="button"
               onClick={() => scrollByAmount(-1)}
               aria-label={`Desplazar ${title} a la izquierda`}
-              className="w-8 h-8 rounded-lg bg-[#12141C] border border-white/10 hover:bg-white/15 flex items-center justify-center text-slate-200 transition-colors cursor-pointer"
+              className="w-8 h-8 rounded-full bg-[#1A1A1A] border border-white/[0.1] hover:bg-[#303030] flex items-center justify-center text-white transition-colors cursor-pointer"
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
@@ -86,7 +107,7 @@ export const MediaRow: React.FC<MediaRowProps> = ({
               type="button"
               onClick={() => scrollByAmount(1)}
               aria-label={`Desplazar ${title} a la derecha`}
-              className="w-8 h-8 rounded-lg bg-[#12141C] border border-white/10 hover:bg-white/15 flex items-center justify-center text-slate-200 transition-colors cursor-pointer"
+              className="w-8 h-8 rounded-full bg-[#1A1A1A] border border-white/[0.1] hover:bg-[#303030] flex items-center justify-center text-white transition-colors cursor-pointer"
             >
               <ChevronRight className="w-4 h-4" />
             </button>
@@ -94,20 +115,26 @@ export const MediaRow: React.FC<MediaRowProps> = ({
         </div>
       </div>
 
-      <div className="relative max-w-[1440px] mx-auto">
+      {/* Horizontal Carousel Rail — exact NuvioSpacing.rail.itemGap = 12px */}
+      <div className="relative max-w-[1680px] mx-auto">
         <div
           ref={scrollRef}
           data-focus-row={title}
-          className="flex overflow-x-auto no-scrollbar scroll-smooth px-4 sm:px-8 py-1.5 gap-3.5 sm:gap-4"
+          className="flex overflow-x-auto no-scrollbar scroll-smooth px-4 sm:px-10 md:pl-[104px] md:pr-12 py-1.5 gap-3 sm:gap-3.5"
         >
           {items.map((item) => {
             const progress = getUnifiedProgress(item);
             const pct =
               progress && progress.durationSec > 0
-                ? Math.min(100, Math.max(4, Math.round((progress.currentTimeSec / progress.durationSec) * 100)))
+                ? Math.min(
+                    100,
+                    Math.max(4, Math.round((progress.currentTimeSec / progress.durationSec) * 100))
+                  )
                 : 0;
             const isWatched = activeProfile.watchedMediaIds.includes(item.id);
-            const remainingSec = progress ? Math.max(0, progress.durationSec - progress.currentTimeSec) : 0;
+            const remainingSec = progress
+              ? Math.max(0, progress.durationSec - progress.currentTimeSec)
+              : 0;
 
             const handleHoverOrFocus = () => {
               onHoverAmbient?.(item.ambientColor);
@@ -123,8 +150,10 @@ export const MediaRow: React.FC<MediaRowProps> = ({
                 <div
                   key={item.id}
                   onMouseEnter={handleHoverOrFocus}
-                  className={`group/card relative w-[275px] sm:w-[310px] shrink-0 rounded-xl bg-[#11131A] border border-white/[0.07] hover:border-white/30 overflow-hidden ${
-                    lowPower ? '' : 'transition-transform duration-200 hover:scale-[1.02]'
+                  className={`group/card relative w-[256px] sm:w-[292px] lg:w-[310px] shrink-0 rounded-[16px] bg-[#1A1A1A] border-2 border-transparent hover:border-white focus-within:border-white overflow-hidden ${
+                    lowPower
+                      ? ''
+                      : 'transition-all duration-[220ms] ease-[cubic-bezier(0.2,0,0,1)] hover:scale-[1.03]'
                   }`}
                 >
                   <button
@@ -132,9 +161,9 @@ export const MediaRow: React.FC<MediaRowProps> = ({
                     data-focusable="true"
                     onFocus={handleHoverOrFocus}
                     onClick={() => (onQuickPlay ? onQuickPlay(item) : onSelect(item))}
-                    className="w-full text-left block cursor-pointer"
+                    className="w-full text-left block cursor-pointer outline-none"
                   >
-                    <div className="relative aspect-video overflow-hidden bg-[#07080B]">
+                    <div className="relative aspect-video overflow-hidden bg-[#242424]">
                       <MediaArtwork
                         src={ep?.thumbnail || item.backdrop || item.poster}
                         alt={item.title}
@@ -143,39 +172,39 @@ export const MediaRow: React.FC<MediaRowProps> = ({
                         variant="backdrop"
                         showTitleOnFallback={false}
                       />
-                      <div className="absolute inset-0 bg-gradient-to-t from-[#07080B]/90 via-black/15 to-transparent" />
-                      <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover/card:opacity-100 transition-opacity">
-                        <span className="w-11 h-11 rounded-full bg-white text-[#07080B] flex items-center justify-center shadow-xl">
+                      <div className="absolute inset-0 bg-gradient-to-t from-[#0D0D0D]/85 via-black/15 to-transparent" />
+                      <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover/card:opacity-100 group-focus-within/card:opacity-100 transition-opacity duration-150">
+                        <span className="w-11 h-11 rounded-full bg-white text-[#0D0D0D] flex items-center justify-center shadow-2xl">
                           <Play className="w-5 h-5 fill-current ml-0.5" />
                         </span>
                       </div>
-                      <div className="absolute bottom-0 inset-x-0 h-1 bg-white/20">
+                      <div className="absolute bottom-0 inset-x-0 h-[3px] bg-white/20">
                         <div className="h-full bg-white" style={{ width: `${pct}%` }} />
                       </div>
                     </div>
 
-                    <div className="p-3">
+                    <div className="p-3 bg-[#1A1A1A]">
                       <div className="flex items-center justify-between gap-2">
-                        <h3 className="font-display text-sm font-semibold text-white truncate">
+                        <h3 className="text-[14px] font-semibold text-white truncate">
                           {item.title}
                         </h3>
                         {remainingSec > 0 && (
-                          <span className="font-mono text-[11px] text-slate-400 shrink-0 tabular-nums">
+                          <span className="text-[11px] text-[#808080] shrink-0 tabular-nums">
                             -{formatVideoSeconds(remainingSec)}
                           </span>
                         )}
                       </div>
-                      <div className="text-xs text-slate-400 mt-0.5 truncate">
+                      <div className="text-[12px] text-[#B3B3B3] mt-0.5 truncate">
                         {ep
-                          ? `T${ep.seasonNumber} E${ep.episodeNumber} · ${ep.title}`
+                          ? `T${ep.seasonNumber} · E${ep.episodeNumber} · ${ep.title}`
                           : `${item.year > 1900 ? item.year : ''}`}
                       </div>
                     </div>
                   </button>
 
-                  {/* Quick Continue Watching controls on hover/focus */}
+                  {/* Discreet Continue Watching quick actions on hover/focus */}
                   {(onRestart || onMarkFinished || onRemoveContinue) && (
-                    <div className="absolute top-2 right-2 flex items-center gap-1 opacity-0 group-hover/card:opacity-100 focus-within:opacity-100 transition-opacity">
+                    <div className="absolute top-2.5 right-2.5 flex items-center gap-1 opacity-0 group-hover/card:opacity-100 focus-within:opacity-100 transition-opacity">
                       {onRestart && (
                         <button
                           type="button"
@@ -185,7 +214,7 @@ export const MediaRow: React.FC<MediaRowProps> = ({
                           }}
                           title="Reiniciar desde el principio"
                           aria-label={`Reiniciar ${item.title}`}
-                          className="w-7 h-7 rounded-lg bg-black/75 hover:bg-white text-slate-200 hover:text-[#07080B] border border-white/15 flex items-center justify-center cursor-pointer"
+                          className="w-7 h-7 rounded-full bg-[#0D0D0D]/85 hover:bg-white text-white hover:text-[#0D0D0D] border border-white/15 flex items-center justify-center cursor-pointer"
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
                         </button>
@@ -199,7 +228,7 @@ export const MediaRow: React.FC<MediaRowProps> = ({
                           }}
                           title="Marcar como visto"
                           aria-label={`Marcar ${item.title} como visto`}
-                          className="w-7 h-7 rounded-lg bg-black/75 hover:bg-emerald-400 text-slate-200 hover:text-[#07080B] border border-white/15 flex items-center justify-center cursor-pointer"
+                          className="w-7 h-7 rounded-full bg-[#0D0D0D]/85 hover:bg-white text-white hover:text-[#0D0D0D] border border-white/15 flex items-center justify-center cursor-pointer"
                         >
                           <Check className="w-3.5 h-3.5" />
                         </button>
@@ -213,7 +242,7 @@ export const MediaRow: React.FC<MediaRowProps> = ({
                           }}
                           title="Quitar de Continuar viendo"
                           aria-label={`Quitar ${item.title} de Continuar viendo`}
-                          className="w-7 h-7 rounded-lg bg-black/75 hover:bg-rose-500 text-slate-200 hover:text-white border border-white/15 flex items-center justify-center cursor-pointer"
+                          className="w-7 h-7 rounded-full bg-[#0D0D0D]/85 hover:bg-rose-500 text-white border border-white/15 flex items-center justify-center cursor-pointer"
                         >
                           <X className="w-3.5 h-3.5" />
                         </button>
@@ -224,20 +253,24 @@ export const MediaRow: React.FC<MediaRowProps> = ({
               );
             }
 
-            // Nuvio-faithful clean vertical poster: ZERO provider badge clutter on Home!
+            // Exact Nuvio 2:3 vertical poster card: rounded-[12px], #242424 card fill,
+            // crisp 2px pure white focus border, zero badge clutter, calibrated widths per resolution
             return (
               <button
                 key={item.id}
                 type="button"
                 data-focusable="true"
+                data-testid="nuvio-poster-card"
                 onClick={() => onSelect(item)}
                 onMouseEnter={handleHoverOrFocus}
                 onFocus={handleHoverOrFocus}
-                className={`group/card relative shrink-0 text-left rounded-xl cursor-pointer w-[144px] sm:w-[172px] outline-none ${
-                  lowPower ? '' : 'transition-transform duration-200 hover:scale-[1.035] focus-visible:scale-[1.04]'
+                className={`group/card relative shrink-0 text-left rounded-[12px] cursor-pointer w-[132px] sm:w-[154px] lg:w-[172px] 2xl:w-[196px] outline-none ${
+                  lowPower
+                    ? ''
+                    : 'transition-transform duration-[220ms] ease-[cubic-bezier(0.2,0,0,1)] hover:scale-[1.04] focus-visible:scale-[1.04]'
                 }`}
               >
-                <div className="relative aspect-[2/3] rounded-xl overflow-hidden bg-[#11131A] border border-white/[0.08] group-hover/card:border-white/45 group-focus-visible/card:border-white transition-colors shadow-lg">
+                <div className="relative aspect-[2/3] rounded-[12px] overflow-hidden bg-[#242424] border-2 border-transparent group-hover/card:border-white group-focus-visible/card:border-white transition-colors duration-[200ms] shadow-[0_8px_24px_rgba(0,0,0,0.45)]">
                   <MediaArtwork
                     src={item.poster}
                     alt={item.title}
@@ -247,33 +280,33 @@ export const MediaRow: React.FC<MediaRowProps> = ({
                     variant="poster"
                   />
 
-                  {/* Subtle watched check ONLY (no provider badges on Home!) */}
+                  {/* Subtle Nuvio watched indicator ONLY */}
                   {isWatched && (
                     <span
                       title="Visto"
-                      className="absolute top-2 right-2 w-6 h-6 rounded-full bg-black/75 border border-emerald-400/50 text-emerald-300 flex items-center justify-center backdrop-blur-md"
+                      className="absolute top-2 right-2 w-6 h-6 rounded-full bg-[#0D0D0D]/80 border border-white/25 text-white flex items-center justify-center backdrop-blur-md"
                     >
-                      <Check className="w-3.5 h-3.5 stroke-[3]" />
+                      <Check className="w-3.5 h-3.5 stroke-[2.75]" />
                     </span>
                   )}
 
                   {pct > 0 && !progress?.completed && (
-                    <div className="absolute bottom-0 inset-x-0 h-1 bg-white/20">
+                    <div className="absolute bottom-0 inset-x-0 h-[3px] bg-white/20">
                       <div className="h-full bg-white" style={{ width: `${pct}%` }} />
                     </div>
                   )}
                 </div>
 
                 <div className="mt-2 px-0.5">
-                  <h3 className="font-display text-[13px] font-semibold text-slate-200 group-hover/card:text-white truncate">
+                  <h3 className="text-[13px] font-medium text-[#E6E6E6] group-hover/card:text-white group-focus-visible/card:text-white truncate leading-snug">
                     {item.title}
                   </h3>
-                  <div className="flex items-center gap-1.5 text-[11px] text-slate-400 mt-0.5">
-                    {item.year > 1900 && <span className="font-mono tabular-nums">{item.year}</span>}
+                  <div className="flex items-center gap-1.5 text-[11px] text-[#808080] mt-0.5">
+                    {item.year > 1900 && <span className="tabular-nums">{item.year}</span>}
                     {item.rating > 0 && (
                       <>
                         {item.year > 1900 && <span aria-hidden="true">·</span>}
-                        <span className="text-amber-400/90 font-mono tabular-nums">
+                        <span className="text-[#FFD700] font-medium tabular-nums">
                           ★ {item.rating.toFixed(1)}
                         </span>
                       </>

@@ -110,9 +110,9 @@ const LibraryPosterCard: React.FC<LibraryPosterCardProps> = React.memo(
         data-testid="library-poster-card"
         onClick={() => onSelectMedia(item)}
         onMouseEnter={() => onAmbientChange(item.ambientColor)}
-        className="group text-left rounded-xl transition-transform duration-200 hover:scale-[1.02] cursor-pointer w-full"
+        className="group text-left rounded-[12px] transition-transform duration-[220ms] ease-[cubic-bezier(0.2,0,0,1)] hover:scale-[1.04] focus-visible:scale-[1.04] cursor-pointer w-full outline-none"
       >
-        <div className="relative aspect-[2/3] rounded-xl overflow-hidden bg-[#121620] border border-white/[0.08] group-hover:border-white/30 transition-colors">
+        <div className="relative aspect-[2/3] rounded-[12px] overflow-hidden bg-[#242424] border-2 border-transparent group-hover:border-white group-focus-visible:border-white transition-colors duration-[200ms] shadow-[0_8px_24px_rgba(0,0,0,0.45)]">
           <MediaArtwork
             src={item.poster}
             alt={item.title}
@@ -121,10 +121,10 @@ const LibraryPosterCard: React.FC<LibraryPosterCardProps> = React.memo(
             palette={item.artworkPalette}
             variant="poster"
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#090B10]/85 via-transparent to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#0D0D0D]/80 via-transparent to-transparent" />
 
           {releaseState.isUpcoming && releaseState.countdownPill && (
-            <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-amber-400 text-[#090B10] font-mono text-[10px] font-bold shadow">
+            <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-white text-[#0D0D0D] text-[10px] font-bold shadow">
               {releaseState.countdownPill}
             </span>
           )}
@@ -132,15 +132,14 @@ const LibraryPosterCard: React.FC<LibraryPosterCardProps> = React.memo(
           {isWatched ? (
             <span
               title="Visto"
-              className="absolute top-2 right-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/95 text-[#06110B] font-semibold text-[10px] shadow-md"
+              className="absolute top-2 right-2 w-6 h-6 rounded-full bg-[#0D0D0D]/80 border border-white/25 text-white flex items-center justify-center backdrop-blur-md"
             >
-              <Check className="w-3 h-3 stroke-[3]" />
-              <span>Visto</span>
+              <Check className="w-3.5 h-3.5 stroke-[2.75]" />
             </span>
           ) : watchedEpCount > 0 && item.episodes?.length ? (
             <span
               title={`${watchedEpCount} de ${item.episodes.length} episodios vistos`}
-              className="absolute top-2 right-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#090B10]/85 border border-emerald-400/45 text-emerald-300 font-mono text-[10px] font-semibold backdrop-blur-md"
+              className="absolute top-2 right-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#0D0D0D]/85 border border-white/20 text-white font-mono text-[10px] font-semibold backdrop-blur-md"
             >
               <Check className="w-2.5 h-2.5 stroke-[3]" />
               <span>
@@ -149,14 +148,14 @@ const LibraryPosterCard: React.FC<LibraryPosterCardProps> = React.memo(
             </span>
           ) : null}
 
-          {/* Clean single availability corner badge */}
+          {/* Discreet monochrome Nuvio availability caption on bottom corner */}
           {bestSource && (
-            <div className="absolute bottom-2.5 left-2.5 right-2.5 flex items-center">
+            <div className="absolute bottom-2 left-2 right-2 flex items-center">
               <span
-                className={`font-mono text-[10px] font-semibold backdrop-blur-md px-2 py-0.5 rounded border truncate ${
+                className={`font-mono text-[10px] font-medium backdrop-blur-md px-2 py-0.5 rounded-full border truncate ${
                   isLowQualityStream(bestSource)
-                    ? 'bg-amber-950/85 border-amber-400/35 text-amber-200'
-                    : 'bg-black/75 border-white/15 text-sky-200'
+                    ? 'bg-[#0D0D0D]/85 border-amber-400/35 text-amber-200'
+                    : 'bg-[#0D0D0D]/80 border-white/[0.14] text-white/90'
                 }`}
               >
                 {formatSourceCornerBadge(bestSource)}
@@ -166,27 +165,27 @@ const LibraryPosterCard: React.FC<LibraryPosterCardProps> = React.memo(
           )}
 
           {progressPct > 0 && (
-            <div className="absolute bottom-0 inset-x-0 h-1 bg-white/20">
-              <div className="h-full bg-sky-400" style={{ width: `${progressPct}%` }} />
+            <div className="absolute bottom-0 inset-x-0 h-[3px] bg-white/20">
+              <div className="h-full bg-white" style={{ width: `${progressPct}%` }} />
             </div>
           )}
         </div>
         <div className="mt-2 px-0.5">
-          <h3 className="font-display text-sm font-semibold text-slate-100 group-hover:text-white truncate">
+          <h3 className="text-[13px] font-medium text-[#E6E6E6] group-hover:text-white truncate leading-snug">
             {item.title}
           </h3>
-          <div className="flex items-center gap-1.5 text-xs text-slate-400 mt-0.5">
-            <span className="font-mono tabular-nums">{item.year}</span>
+          <div className="flex items-center gap-1.5 text-[11px] text-[#808080] mt-0.5">
+            <span className="tabular-nums">{item.year}</span>
             {item.rating > 0 && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="text-amber-400 font-mono tabular-nums">★ {item.rating.toFixed(1)}</span>
+                <span className="text-[#FFD700] font-medium tabular-nums">★ {item.rating.toFixed(1)}</span>
               </>
             )}
             {item.sources.length > 1 && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="text-slate-300">{item.sources.length} fuentes</span>
+                <span className="text-[#B3B3B3]">{item.sources.length} fuentes</span>
               </>
             )}
           </div>
@@ -408,9 +407,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   if (discoverLoading && baseItems.length === 0) {
     return (
-      <div className="pb-24">
+      <div className="pb-24 bg-[#0D0D0D]">
         <HeroSkeleton />
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-8 pt-6">
+        <div className="max-w-[1680px] mx-auto px-4 sm:px-10 md:pl-[104px] md:pr-12 pt-6">
           <GridSkeleton count={12} />
         </div>
       </div>
@@ -418,7 +417,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   }
 
   return (
-    <div className="pb-24">
+    <div className="pb-24 bg-[#0D0D0D]">
       <HeroBanner
         items={heroItems}
         onPlay={(item, src) => onPlayMedia(item, src)}
@@ -426,15 +425,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         onAmbientChange={onAmbientChange}
       />
 
-      <div ref={widthMeasureRef} className="max-w-[1440px] mx-auto px-4 sm:px-8 pt-4 space-y-5">
+      <div ref={widthMeasureRef} className="max-w-[1680px] mx-auto px-4 sm:px-10 md:pl-[104px] md:pr-12 pt-4 space-y-5">
         {onOpenTmdbSettings && <KeylessSpanishBanner onOpenTmdbSettings={onOpenTmdbSettings} />}
 
-        {/* Availability Scope Toggle + Quick Upcoming Link */}
+        {/* Availability Scope Toggle + Group Filters */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div
             role="group"
             aria-label="Ámbito del catálogo"
-            className="inline-flex items-center gap-1 bg-[#121620] p-1 rounded-xl border border-white/[0.08]"
+            className="inline-flex items-center gap-1 bg-[#1A1A1A] p-1 rounded-full border border-white/[0.08]"
           >
             <button
               type="button"
@@ -443,10 +442,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 setAvailabilityScope('all');
                 setSourceType('all');
               }}
-              className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
                 availabilityScope === 'all'
-                  ? 'bg-white text-[#090B10]'
-                  : 'text-slate-300 hover:text-white'
+                  ? 'bg-white text-[#0D0D0D]'
+                  : 'text-[#B3B3B3] hover:text-white'
               }`}
             >
               Todo el catálogo ({baseItems.length.toLocaleString('es-ES')})
@@ -457,10 +456,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 userToggledScopeRef.current = true;
                 setAvailabilityScope('mine');
               }}
-              className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
                 availabilityScope === 'mine'
-                  ? 'bg-white text-[#090B10]'
-                  : 'text-slate-300 hover:text-white'
+                  ? 'bg-white text-[#0D0D0D]'
+                  : 'text-[#B3B3B3] hover:text-white'
               }`}
             >
               Mis fuentes / IPTV ({availableInMineCount.toLocaleString('es-ES')})
@@ -473,16 +472,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 type="button"
                 data-testid={`library-filter-groups-${kind}`}
                 onClick={onOpenGroupFilters}
-                className={`min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                className={`min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
                   hiddenVodGroupsCount > 0
-                    ? 'bg-[#0099FF]/15 border-[#0099FF]/45 text-sky-100 hover:bg-[#0099FF]/25'
-                    : 'bg-[#121620] border-white/[0.1] text-slate-200 hover:bg-white/[0.08]'
+                    ? 'bg-[#303030] border-white/35 text-white'
+                    : 'bg-[#1A1A1A] border-white/[0.1] text-[#B3B3B3] hover:text-white hover:bg-[#303030]'
                 }`}
               >
-                <Filter className="w-3.5 h-3.5 text-[#0099FF]" />
+                <Filter className="w-3.5 h-3.5 text-white" />
                 <span>Filtrar países y grupos</span>
                 {hiddenVodGroupsCount > 0 && (
-                  <span className="font-mono text-[11px] text-[#38BDF8] tabular-nums">
+                  <span className="font-mono text-[11px] text-[#B3B3B3] tabular-nums">
                     · {hiddenVodGroupsCount} ocultos
                   </span>
                 )}
@@ -493,9 +492,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               <button
                 type="button"
                 onClick={onOpenUpcoming}
-                className="min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-amber-400/10 hover:bg-amber-400/20 border border-amber-400/25 text-xs font-semibold text-amber-200 transition-colors cursor-pointer"
+                className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[#1A1A1A] hover:bg-[#303030] border border-white/[0.1] text-xs font-medium text-[#B3B3B3] hover:text-white transition-colors cursor-pointer"
               >
-                <CalendarClock className="w-3.5 h-3.5 text-amber-300" />
+                <CalendarClock className="w-3.5 h-3.5 text-white" />
                 <span>Ver próximos estrenos</span>
               </button>
             )}
@@ -504,7 +503,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
         {/* Source Quick Tabs + Search + Density */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar bg-[#121620] p-1 rounded-xl border border-white/[0.08] w-fit max-w-full">
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar bg-[#1A1A1A] p-1 rounded-full border border-white/[0.08] w-fit max-w-full">
             {SOURCE_TABS.map((tab) => {
               const active = sourceType === tab.id;
               const tabCount = tab.id === 'all' ? scopedItems.length : sourceTabCounts[tab.id];
@@ -517,13 +516,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     setSourceType(tab.id);
                     if (tab.id !== 'all') setAvailabilityScope('mine');
                   }}
-                  className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    active ? 'bg-white text-[#090B10]' : 'text-slate-300 hover:text-white hover:bg-white/[0.06]'
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active ? 'bg-white text-[#0D0D0D]' : 'text-[#B3B3B3] hover:text-white hover:bg-[#303030]'
                   }`}
                 >
                   {tab.label}
                   {tabCount > 0 && (
-                    <span className={`ml-1.5 font-mono text-[10px] ${active ? 'text-[#090B10]/70' : 'text-slate-400'}`}>
+                    <span className={`ml-1.5 font-mono text-[10px] ${active ? 'text-[#0D0D0D]/70' : 'text-[#808080]'}`}>
                       ({tabCount.toLocaleString('es-ES')})
                     </span>
                   )}
@@ -534,18 +533,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
           <div className="flex items-center gap-2.5 flex-wrap">
             <div className="relative flex-1 sm:flex-initial">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-4 h-4 text-[#808080] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={kind === 'movie' ? 'Filtrar películas...' : 'Filtrar series...'}
                 aria-label={kind === 'movie' ? 'Filtrar películas' : 'Filtrar series'}
-                className="w-full sm:w-56 pl-9 pr-3 py-2 rounded-xl bg-[#121620] border border-white/[0.08] text-xs text-white placeholder:text-slate-500 focus:border-white/30"
+                className="w-full sm:w-60 pl-9 pr-3.5 py-2 rounded-full bg-[#1A1A1A] border border-white/[0.1] text-xs text-white placeholder:text-[#808080] focus:border-white/40"
               />
             </div>
 
-            <div className="flex items-center gap-1 bg-[#121620] p-1 rounded-xl border border-white/[0.08]">
+            <div className="flex items-center gap-1 bg-[#1A1A1A] p-1 rounded-full border border-white/[0.08]">
               <button
                 type="button"
                 onClick={() => {
@@ -554,10 +553,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 }}
                 aria-label="Cuadrícula compacta"
                 title="Pósteres pequeños"
-                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                className={`p-1.5 rounded-full transition-colors cursor-pointer ${
                   viewMode === 'grid' && gridDensity === 'sm'
-                    ? 'bg-white text-[#090B10]'
-                    : 'text-slate-400 hover:text-white'
+                    ? 'bg-white text-[#0D0D0D]'
+                    : 'text-[#808080] hover:text-white'
                 }`}
               >
                 <Grid3x3 className="w-4 h-4" />
@@ -570,10 +569,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 }}
                 aria-label="Cuadrícula mediana"
                 title="Pósteres medianos"
-                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                className={`p-1.5 rounded-full transition-colors cursor-pointer ${
                   viewMode === 'grid' && gridDensity === 'md'
-                    ? 'bg-white text-[#090B10]'
-                    : 'text-slate-400 hover:text-white'
+                    ? 'bg-white text-[#0D0D0D]'
+                    : 'text-[#808080] hover:text-white'
                 }`}
               >
                 <LayoutGrid className="w-4 h-4" />
@@ -586,10 +585,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 }}
                 aria-label="Cuadrícula grande"
                 title="Pósteres grandes"
-                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                className={`p-1.5 rounded-full transition-colors cursor-pointer ${
                   viewMode === 'grid' && gridDensity === 'lg'
-                    ? 'bg-white text-[#090B10]'
-                    : 'text-slate-400 hover:text-white'
+                    ? 'bg-white text-[#0D0D0D]'
+                    : 'text-[#808080] hover:text-white'
                 }`}
               >
                 <Grid2x2 className="w-4 h-4" />
@@ -599,8 +598,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 onClick={() => setViewMode('list')}
                 aria-label="Vista de lista detallada"
                 title="Vista de lista"
-                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                  viewMode === 'list' ? 'bg-white text-[#090B10]' : 'text-slate-400 hover:text-white'
+                className={`p-1.5 rounded-full transition-colors cursor-pointer ${
+                  viewMode === 'list' ? 'bg-white text-[#0D0D0D]' : 'text-[#808080] hover:text-white'
                 }`}
               >
                 <List className="w-4 h-4" />
@@ -609,13 +608,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </div>
         </div>
 
-        {/* Plex-style Combinable Filters & Sorting Bar */}
-        <div className="flex flex-wrap items-center gap-2.5 p-3.5 rounded-xl bg-[#121620] border border-white/[0.08]">
+        {/* Clean Nuvio Combinable Filters & Sorting Bar */}
+        <div className="flex flex-wrap items-center gap-2 p-3 rounded-[16px] bg-[#1A1A1A] border border-white/[0.08]">
           <select
             aria-label="Filtrar por género"
             value={genre}
             onChange={(e) => setGenre(e.target.value)}
-            className="bg-[#090B10] border border-white/10 rounded-lg px-3 py-1.5 text-xs text-slate-200 cursor-pointer"
+            className="bg-[#0D0D0D] border border-white/[0.1] rounded-full px-3.5 py-1.5 text-xs text-white cursor-pointer"
           >
             <option value="all">Género: Todos</option>
             {availableGenres.map((g) => (
@@ -629,7 +628,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             aria-label="Filtrar por año"
             value={year}
             onChange={(e) => setYear(e.target.value)}
-            className="bg-[#090B10] border border-white/10 rounded-lg px-3 py-1.5 text-xs text-slate-200 cursor-pointer"
+            className="bg-[#0D0D0D] border border-white/[0.1] rounded-full px-3.5 py-1.5 text-xs text-white cursor-pointer"
           >
             <option value="all">Año: Todos</option>
             {availableYears.map((y) => (
@@ -643,7 +642,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             aria-label="Filtrar por calidad"
             value={quality}
             onChange={(e) => setQuality(e.target.value as 'all' | '4K' | 'HD')}
-            className="bg-[#090B10] border border-white/10 rounded-lg px-3 py-1.5 text-xs text-slate-200 cursor-pointer"
+            className="bg-[#0D0D0D] border border-white/[0.1] rounded-full px-3.5 py-1.5 text-xs text-white cursor-pointer"
           >
             <option value="all">Calidad: Todas</option>
             <option value="4K">4K / 4K HDR</option>
@@ -654,7 +653,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             aria-label="Filtrar por estado"
             value={status}
             onChange={(e) => setStatus(e.target.value as 'all' | 'unwatched' | 'watched' | 'in_progress')}
-            className="bg-[#090B10] border border-white/10 rounded-lg px-3 py-1.5 text-xs text-slate-200 cursor-pointer"
+            className="bg-[#0D0D0D] border border-white/[0.1] rounded-full px-3.5 py-1.5 text-xs text-white cursor-pointer"
           >
             <option value="all">Estado: Todos</option>
             <option value="unwatched">No vistas</option>
@@ -666,7 +665,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             aria-label="Filtrar por colección"
             value={collectionId}
             onChange={(e) => setCollectionId(e.target.value)}
-            className="bg-[#090B10] border border-white/10 rounded-lg px-3 py-1.5 text-xs text-slate-200 cursor-pointer"
+            className="bg-[#0D0D0D] border border-white/[0.1] rounded-full px-3.5 py-1.5 text-xs text-white cursor-pointer"
           >
             <option value="all">Colección: Todas</option>
             {activeProfile.collections.map((c) => (
@@ -682,7 +681,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             aria-label="Ordenar resultados"
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as LibrarySortBy)}
-            className="bg-[#090B10] border border-white/10 rounded-lg px-3 py-1.5 text-xs text-white font-medium cursor-pointer"
+            className="bg-[#0D0D0D] border border-white/[0.1] rounded-full px-3.5 py-1.5 text-xs text-white font-medium cursor-pointer"
           >
             <option value="popularity">Orden: Popularidad</option>
             <option value="year_desc">Año de estreno</option>
@@ -697,7 +696,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             <button
               type="button"
               onClick={resetFilters}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs text-sky-300 hover:bg-white/10 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs text-white hover:bg-[#303030] transition-colors cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>Limpiar</span>

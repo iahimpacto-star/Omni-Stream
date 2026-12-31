@@ -1,4 +1,6 @@
-export type PlayerEngineHint = 'native' | 'hls' | 'mpegts';
+export type PlayerEngineHint = 'native' | 'hls' | 'mpegts' | 'transcode';
+
+export type UniversalCodecMode = 'auto' | 'audio' | 'universal';
 
 export interface AndroidRelayConfig {
   port?: number;
@@ -13,6 +15,7 @@ export interface PlayableCandidate {
   isProxied: boolean;
   isAndroidRelay?: boolean;
   isXtreamHlsFallback?: boolean;
+  transcodeMode?: 'audio' | 'full';
 }
 
 export interface PlayableCandidateOptions {
@@ -20,6 +23,7 @@ export interface PlayableCandidateOptions {
   viteProxyActive?: boolean;
   androidRelay?: AndroidRelayConfig | null;
   formatHint?: 'hls' | 'mp4';
+  codecMode?: UniversalCodecMode;
 }
 
 export function getAndroidRelayConfig(): AndroidRelayConfig | null {
@@ -53,6 +57,14 @@ export function isHttpsStreamUrl(url: string): boolean {
 
 export function wrapStreamForViteProxy(url: string): string {
   return `/api/iptv/stream?url=${encodeURIComponent(url.trim())}`;
+}
+
+export function wrapStreamForTranscode(
+  url: string,
+  mode: 'audio' | 'full' = 'full',
+  container: 'mp4' | 'ts' = 'mp4'
+): string {
+  return `/api/iptv/transcode?url=${encodeURIComponent(url.trim())}&mode=${mode}&container=${container}`;
 }
 
 export function isHlsManifestUrl(url: string): boolean {
@@ -335,6 +347,63 @@ export function getPlayableCandidates(
   // =========================================================================
   const proxyHttp = viteProxyActive && isHttp && !isAlreadyProxyPath;
   const proxyHttpsFallback = viteProxyActive && isHttps && !isAlreadyProxyPath;
+  const canServerTranscode = Boolean(viteProxyActive && (isHttp || isHttps) && !isAlreadyProxyPath);
+  const codecMode: UniversalCodecMode = opts.codecMode || 'auto';
+
+  const appendUniversalTranscodeFallbacks = () => {
+    if (!canServerTranscode) return;
+    pushUnique(candidates, {
+      url: wrapStreamForTranscode(clean, 'audio', 'mp4'),
+      rawUrl: clean,
+      engineHint: 'transcode',
+      isProxied: true,
+      transcodeMode: 'audio',
+    });
+    pushUnique(candidates, {
+      url: wrapStreamForTranscode(clean, 'full', 'mp4'),
+      rawUrl: clean,
+      engineHint: 'transcode',
+      isProxied: true,
+      transcodeMode: 'full',
+    });
+  };
+
+  // Explicit user override for silent AC3/E-AC3/MP2/DTS audio or HEVC/MPEG-2 video
+  if (canServerTranscode && codecMode === 'audio') {
+    pushUnique(candidates, {
+      url: wrapStreamForTranscode(clean, 'audio', 'mp4'),
+      rawUrl: clean,
+      engineHint: 'transcode',
+      isProxied: true,
+      transcodeMode: 'audio',
+    });
+    pushUnique(candidates, {
+      url: wrapStreamForTranscode(clean, 'full', 'mp4'),
+      rawUrl: clean,
+      engineHint: 'transcode',
+      isProxied: true,
+      transcodeMode: 'full',
+    });
+    return candidates;
+  }
+
+  if (canServerTranscode && codecMode === 'universal') {
+    pushUnique(candidates, {
+      url: wrapStreamForTranscode(clean, 'full', 'mp4'),
+      rawUrl: clean,
+      engineHint: 'transcode',
+      isProxied: true,
+      transcodeMode: 'full',
+    });
+    pushUnique(candidates, {
+      url: wrapStreamForTranscode(clean, 'audio', 'mp4'),
+      rawUrl: clean,
+      engineHint: 'transcode',
+      isProxied: true,
+      transcodeMode: 'audio',
+    });
+    return candidates;
+  }
 
   if (isProgressive) {
     if (proxyHttp) {
@@ -360,6 +429,7 @@ export function getPlayableCandidates(
         });
       }
     }
+    appendUniversalTranscodeFallbacks();
     return candidates;
   }
 
@@ -412,6 +482,9 @@ export function getPlayableCandidates(
       }
     }
 
+    // Universal FFmpeg codec fallback (AC3/EAC3/DTS/MP2/HEVC/MPEG-2) before final raw native attempt
+    appendUniversalTranscodeFallbacks();
+
     // Final native attempt
     pushUnique(candidates, {
       url: primaryTsUrl,
@@ -459,6 +532,7 @@ export function getPlayableCandidates(
         isProxied: isAlreadyProxyPath,
       });
     }
+    appendUniversalTranscodeFallbacks();
     return candidates;
   }
 
@@ -484,5 +558,6 @@ export function getPlayableCandidates(
     engineHint: 'hls',
     isProxied: proxyHttp || isAlreadyProxyPath,
   });
+  appendUniversalTranscodeFallbacks();
   return candidates;
 }

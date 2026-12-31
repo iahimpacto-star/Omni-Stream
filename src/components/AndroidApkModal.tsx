@@ -23,7 +23,7 @@ export function resolveAndroidApkDownloadUrl(input: string): string | null {
   const raw = (input || '').trim();
   if (!raw) return null;
 
-  if (/^https?:\/\/.+\.apk(\?.*)?$/i.test(raw)) {
+  if (/^https:\/\/.+\.apk(\?.*)?$/i.test(raw)) {
     return raw;
   }
 
@@ -110,7 +110,7 @@ export const AndroidApkModal: React.FC<AndroidApkModalProps> = ({
     typeof import.meta !== 'undefined' && import.meta.env?.VITE_ANDROID_APK_URL
       ? resolveAndroidApkDownloadUrl(String(import.meta.env.VITE_ANDROID_APK_URL))
       : null;
-  const resolvedUrl = resolveAndroidApkDownloadUrl(repoInput) || serverApkUrl || envUrl || DEFAULT_ANDROID_APK_URL;
+  const resolvedUrl = serverApkUrl || resolveAndroidApkDownloadUrl(repoInput) || envUrl || DEFAULT_ANDROID_APK_URL;
 
   const handleSaveRepo = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -196,6 +196,7 @@ export const AndroidApkModal: React.FC<AndroidApkModalProps> = ({
               </div>
               <a
                 href={resolvedUrl}
+                download="OmniStream-Universal-TV-Mobile.apk"
                 target="_blank"
                 rel="noopener noreferrer"
                 data-testid="android-apk-direct-download"

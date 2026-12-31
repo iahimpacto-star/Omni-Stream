@@ -1157,15 +1157,30 @@ public class NativePlayerActivity extends Activity {
         }
     }
 
+    private boolean triedSoftwareDecode = false;
+
     private void initLibVlc() {
         ArrayList<String> options = new ArrayList<>();
-        options.add("--network-caching=1500");
-        options.add("--live-caching=1500");
-        options.add("--file-caching=1500");
+        // Universal video & audio codecs: H.264, H.265/HEVC, VP8/VP9, AV1, MPEG-2/4, AC3, E-AC3, DTS, AAC, MP2, MP3, Opus, FLAC
+        options.add("--codec=all");
+        options.add("--avcodec-hw=any");
+        options.add("--avcodec-threads=0");
+        options.add("--avcodec-fast");
+        options.add("--aout=audiotrack");
+        options.add("--audio-resampler=soxr");
+        options.add("--audio-time-stretch");
+        options.add("--audio-language=es,spa,esp");
+        options.add("--sub-track=-1");
+        options.add("--deinterlace=-1");
+        options.add("--deinterlace-mode=auto");
+        options.add("--no-ts-trust-pcr");
+        options.add("--drop-late-frames");
+        options.add("--skip-frames");
+        options.add("--network-caching=1800");
+        options.add("--live-caching=1800");
+        options.add("--file-caching=1800");
         options.add("--http-reconnect");
         options.add("--http-user-agent=TiviMate/4.7.0 (Linux; Android 13)");
-        options.add("--avcodec-fast");
-        options.add("--audio-time-stretch");
 
         libVLC = new LibVLC(this, options);
         mediaPlayer = new MediaPlayer(libVLC);
@@ -1233,10 +1248,15 @@ public class NativePlayerActivity extends Activity {
                 break;
             case MediaPlayer.Event.EncounteredError:
                 loadingSpinner.setVisibility(View.GONE);
-                if (!triedFallback && currentFallbackUrl != null && !currentFallbackUrl.isEmpty() && !currentFallbackUrl.equals(currentUrl)) {
+                if (!triedSoftwareDecode) {
+                    triedSoftwareDecode = true;
+                    statusView.setText("Cambiando a decodificador SW universal...");
+                    playCurrentSource(triedFallback, true);
+                } else if (!triedFallback && currentFallbackUrl != null && !currentFallbackUrl.isEmpty() && !currentFallbackUrl.equals(currentUrl)) {
                     triedFallback = true;
+                    triedSoftwareDecode = false;
                     statusView.setText("Reconectando por relay local...");
-                    playCurrentSource(true);
+                    playCurrentSource(true, false);
                 } else {
                     statusView.setText("Error de señal");
                     errorTextView.setText("No se pudo abrir esta emisión. Comprueba tu conexión o prueba otro canal.");
@@ -1250,6 +1270,10 @@ public class NativePlayerActivity extends Activity {
     }
 
     private void playCurrentSource(boolean useFallback) {
+        playCurrentSource(useFallback, false);
+    }
+
+    private void playCurrentSource(boolean useFallback, boolean forceSoftwareDecode) {
         if (libVLC == null || mediaPlayer == null) return;
         String targetUrl = useFallback && currentFallbackUrl != null && !currentFallbackUrl.isEmpty()
             ? currentFallbackUrl
@@ -1259,19 +1283,26 @@ public class NativePlayerActivity extends Activity {
             errorPanel.setVisibility(View.VISIBLE);
             return;
         }
-        if (!useFallback) {
+        if (!useFallback && !forceSoftwareDecode) {
             triedFallback = false;
+            triedSoftwareDecode = false;
         }
         errorPanel.setVisibility(View.GONE);
         loadingSpinner.setVisibility(View.VISIBLE);
-        statusView.setText("Conectando...");
+        statusView.setText(forceSoftwareDecode ? "Decodificador universal SW..." : "Conectando...");
 
         try {
             mediaPlayer.stop();
             Media media = new Media(libVLC, Uri.parse(targetUrl));
-            media.setHWDecoderEnabled(true, false);
-            media.addOption(":network-caching=1500");
-            media.addOption(":live-caching=1500");
+            if (forceSoftwareDecode) {
+                media.setHWDecoderEnabled(false, false);
+            } else {
+                media.setHWDecoderEnabled(true, false);
+            }
+            media.addOption(":codec=all");
+            media.addOption(":network-caching=1800");
+            media.addOption(":live-caching=1800");
+            media.addOption(":no-ts-trust-pcr");
             media.addOption(":http-reconnect");
             media.addOption(":http-user-agent=TiviMate/4.7.0 (Linux; Android 13)");
             mediaPlayer.setMedia(media);
@@ -1282,6 +1313,93 @@ public class NativePlayerActivity extends Activity {
             errorTextView.setText("Error al iniciar reproducción: " + e.getMessage());
             errorPanel.setVisibility(View.VISIBLE);
         }
+    }
+
+    private void switchToChannelIndex(int targetIdx) {
+        if (!isLive || channels.isEmpty() || targetIdx < 0 || targetIdx >= channels.size()) return;
+        ChannelEntry ch = channels.get(targetIdx);
+        currentIndex = targetIdx;
+        currentChannelId = ch.id;
+        currentChannelNumber = ch.number;
+        currentTitle = ch.name;
+        currentSubtitle = ch.subtitle != null && !ch.subtitle.isEmpty() ? ch.subtitle : ch.group;
+        currentUrl = ch.url;
+        currentFallbackUrl = ch.fallbackUrl;
+        isFavorite = ch.isFavorite;
+        startApplied = false;
+        updateHeaderTexts();
+        showOsdTemporarily();
+        playCurrentSource(false, false);
+
+        EventBridge bridge = eventBridge;
+        if (bridge != null) {
+            bridge.onChannelChanged(ch.id, targetIdx);
+        }
+    }
+
+    // TiviMate 2-Level In-Player Menu: Level 1 (Grupos) -> Level 2 (Canales del grupo)
+    private void showTiviMateGroupsDialog() {
+        if (!isLive || channels.isEmpty()) return;
+        ArrayList<String> groups = new ArrayList<>();
+        groups.add("Todos los canales (" + channels.size() + ")");
+        int favCount = 0;
+        java.util.LinkedHashMap<String, Integer> groupCounts = new java.util.LinkedHashMap<>();
+        for (ChannelEntry ch : channels) {
+            if (ch.isFavorite) favCount++;
+            String g = (ch.group != null && !ch.group.trim().isEmpty()) ? ch.group.trim() : "General";
+            Integer prev = groupCounts.get(g);
+            groupCounts.put(g, prev == null ? 1 : prev + 1);
+        }
+        groups.add("Favoritos (" + favCount + ")");
+        final ArrayList<String> rawKeys = new ArrayList<>();
+        rawKeys.add("__ALL__");
+        rawKeys.add("__FAV__");
+        for (java.util.Map.Entry<String, Integer> entry : groupCounts.entrySet()) {
+            groups.add(entry.getKey() + " (" + entry.getValue() + ")");
+            rawKeys.add(entry.getKey());
+        }
+        String[] labels = groups.toArray(new String[0]);
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Grupos de canales (TiviMate)")
+            .setItems(labels, (dialog, which) -> {
+                dialog.dismiss();
+                showTiviMateChannelsForGroup(rawKeys.get(which), labels[which]);
+            })
+            .setNegativeButton("Cerrar", null)
+            .show();
+    }
+
+    private void showTiviMateChannelsForGroup(String groupKey, String title) {
+        final ArrayList<Integer> matchedIndices = new ArrayList<>();
+        ArrayList<String> labels = new ArrayList<>();
+        for (int i = 0; i < channels.size(); i++) {
+            ChannelEntry ch = channels.get(i);
+            boolean match = "__ALL__".equals(groupKey)
+                || ("__FAV__".equals(groupKey) && ch.isFavorite)
+                || groupKey.equals((ch.group != null && !ch.group.trim().isEmpty()) ? ch.group.trim() : "General");
+            if (match) {
+                matchedIndices.add(i);
+                String num = String.format(Locale.US, "%02d", ch.number);
+                String sub = (ch.subtitle != null && !ch.subtitle.isEmpty()) ? (" · " + ch.subtitle) : "";
+                labels.add(num + "  " + ch.name + sub);
+            }
+        }
+        if (matchedIndices.isEmpty()) {
+            Toast.makeText(this, "No hay canales en este grupo", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(title)
+            .setItems(labels.toArray(new String[0]), (dialog, which) -> {
+                dialog.dismiss();
+                switchToChannelIndex(matchedIndices.get(which));
+            })
+            .setNeutralButton("← Grupos", (d, w) -> {
+                d.dismiss();
+                showTiviMateGroupsDialog();
+            })
+            .setNegativeButton("Cerrar", null)
+            .show();
     }
 
     private void switchChannelByDelta(int delta) {
@@ -1671,6 +1789,13 @@ public class NativePlayerActivity extends Activity {
         controlsRow.addView(playPauseBtn);
 
         if (isLive) {
+            Button groupsBtn = makeControlButton("Grupos", false);
+            groupsBtn.setOnClickListener(v -> {
+                showTiviMateGroupsDialog();
+                showOsdTemporarily();
+            });
+            controlsRow.addView(groupsBtn);
+
             Button chPrev = makeControlButton("CH -", false);
             chPrev.setOnClickListener(v -> switchChannelByDelta(-1));
             controlsRow.addView(chPrev);
@@ -1746,6 +1871,10 @@ public class NativePlayerActivity extends Activity {
         }
         if (keyCode == KeyEvent.KEYCODE_CHANNEL_DOWN || (isLive && !osdVisible && keyCode == KeyEvent.KEYCODE_DPAD_DOWN)) {
             switchChannelByDelta(-1);
+            return true;
+        }
+        if (isLive && !osdVisible && (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_MENU)) {
+            showTiviMateGroupsDialog();
             return true;
         }
         if (!isLive && !osdVisible && keyCode == KeyEvent.KEYCODE_DPAD_LEFT && mediaPlayer != null) {

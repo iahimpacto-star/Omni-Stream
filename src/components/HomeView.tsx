@@ -262,23 +262,23 @@ export const HomeView: React.FC<HomeViewProps> = ({
     if (channels.length === 0) return null;
     const now = Date.now();
     return (
-      <section key={rowKey} className="relative py-4">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-8 flex items-baseline justify-between gap-4 mb-3">
-          <h2 className="font-display text-base sm:text-lg font-bold text-white tracking-tight">
+      <section key={rowKey} className="relative py-3.5 sm:py-4">
+        <div className="max-w-[1680px] mx-auto px-4 sm:px-10 md:pl-[104px] md:pr-12 flex items-baseline justify-between gap-4 mb-3.5">
+          <h2 className="text-[17px] sm:text-[20px] font-semibold text-white tracking-[-0.01em]">
             {title}
           </h2>
           <button
             type="button"
             onClick={onOpenLiveTv}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-300 hover:text-white transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#B3B3B3] hover:text-white transition-colors cursor-pointer"
           >
             <span>Abrir guía TV</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        <div className="max-w-[1440px] mx-auto">
-          <div className="flex overflow-x-auto no-scrollbar scroll-smooth px-4 sm:px-8 py-1 gap-3">
+        <div className="max-w-[1680px] mx-auto">
+          <div className="flex overflow-x-auto no-scrollbar scroll-smooth px-4 sm:px-10 md:pl-[104px] md:pr-12 py-1 gap-3">
             {channels.map((ch) => {
               const progs = epgByChannel.get(ch.epgId || '') || epgByChannel.get(ch.id) || [];
               const liveProg = progs.find((p) => p.startTime <= now && p.endTime > now);
@@ -288,24 +288,24 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   type="button"
                   data-focusable="true"
                   onClick={() => onPlayChannel(ch)}
-                  className="group/ch w-[210px] sm:w-[232px] shrink-0 rounded-xl bg-[#11131A] border border-white/[0.08] hover:border-white/35 p-3 text-left transition-colors cursor-pointer"
+                  className="group/ch w-[216px] sm:w-[240px] shrink-0 rounded-[14px] bg-[#1A1A1A] border-2 border-transparent hover:border-[#E5A00D] focus-visible:border-[#E5A00D] p-3 text-left transition-all duration-[200ms] cursor-pointer"
                 >
                   <div className="flex items-center gap-2.5">
                     <ChannelLogo name={ch.effectiveName} logo={ch.logo} color={ch.logoColor} size="sm" />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
-                        <span className="font-mono text-[11px] text-amber-400 font-semibold">
+                        <span className="font-mono text-[11px] text-[#E5A00D] font-semibold">
                           {ch.effectiveNumber}
                         </span>
-                        <span className="text-sm font-semibold text-white truncate">
+                        <span className="text-[13px] font-semibold text-white truncate">
                           {ch.effectiveName}
                         </span>
                       </div>
-                      <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                      <div className="text-[11px] text-[#B3B3B3] truncate mt-0.5">
                         {liveProg ? liveProg.title : ch.effectiveGroup}
                       </div>
                     </div>
-                    <Play className="w-3.5 h-3.5 text-slate-400 group-hover/ch:text-white shrink-0" />
+                    <Play className="w-3.5 h-3.5 text-[#808080] group-hover/ch:text-white shrink-0" />
                   </div>
                 </button>
               );
@@ -318,7 +318,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   if (discoverLoading && allMedia.length === 0) {
     return (
-      <div className="pb-20 bg-[#07080B]">
+      <div className="pb-20 bg-[#0D0D0D]">
         <HeroSkeleton />
         <div className="-mt-4 relative z-20 space-y-2">
           <RowSkeleton titleWidth="w-44" />
@@ -500,7 +500,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   };
 
   return (
-    <div className="pb-24 bg-[#07080B]">
+    <div className="pb-24 bg-[#0D0D0D]">
       <HeroBanner
         items={heroItems}
         focusedItem={focusedHeroItem}
@@ -511,13 +511,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
       <div className="-mt-4 relative z-20 space-y-1">
         {discoverError && (
-          <div className="max-w-[1440px] mx-auto px-4 sm:px-8 pt-2">
-            <div className="p-3 rounded-xl bg-[#11131A] border border-amber-400/25 flex items-center justify-between gap-3 text-xs text-amber-200">
+          <div className="max-w-[1680px] mx-auto px-4 sm:px-10 md:pl-[104px] md:pr-12 pt-2">
+            <div className="p-3.5 rounded-[14px] bg-[#1A1A1A] border border-white/[0.12] flex items-center justify-between gap-3 text-xs text-[#B3B3B3]">
               <span>{discoverError}</span>
               <button
                 type="button"
                 onClick={() => void refreshDiscoverCatalog(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white font-medium shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white text-[#0D0D0D] hover:bg-white/90 font-semibold shrink-0 cursor-pointer"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 <span>Reintentar</span>

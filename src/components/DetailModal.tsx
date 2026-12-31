@@ -537,25 +537,28 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={`Ficha de ${detailItem.title}`}
-      className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-6 bg-black/80 backdrop-blur-md overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-5 bg-black/85 backdrop-blur-md overflow-y-auto"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="relative w-full max-w-5xl bg-[#0E121B] sm:rounded-2xl border border-white/10 shadow-2xl overflow-hidden my-auto max-h-[94vh] flex flex-col">
+      <div
+        data-testid="nuvio-detail-modal"
+        className="relative w-full max-w-[1160px] bg-[#0D0D0D] sm:rounded-[20px] border border-white/[0.1] shadow-[0_28px_80px_rgba(0,0,0,0.85)] overflow-hidden my-auto max-h-[95vh] flex flex-col"
+      >
         {/* Close button */}
         <button
           type="button"
           onClick={onClose}
           aria-label="Cerrar ficha"
-          className="absolute top-4 right-4 z-30 w-10 h-10 rounded-full bg-black/60 hover:bg-black/85 backdrop-blur-md border border-white/15 flex items-center justify-center text-white transition-colors cursor-pointer"
+          className="absolute top-4 right-4 z-30 w-10 h-10 rounded-full bg-[#1A1A1A]/85 hover:bg-[#303030] backdrop-blur-xl border border-white/[0.14] flex items-center justify-center text-white transition-colors cursor-pointer"
         >
           <X className="w-5 h-5" />
         </button>
 
         <div className="overflow-y-auto">
-          {/* Panoramic Hero Header */}
-          <div className="relative min-h-[280px] sm:min-h-[340px] flex items-end overflow-hidden">
+          {/* NuvioTV HeroSection / NuvioMobile Backdrop Header */}
+          <div className="relative min-h-[340px] sm:min-h-[440px] flex items-end overflow-hidden bg-[#0D0D0D]">
             <div className="absolute inset-0">
               <MediaArtwork
                 src={detailItem.backdrop || detailItem.poster}
@@ -565,90 +568,79 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 variant="backdrop"
                 showTitleOnFallback={false}
               />
-              <div className="absolute inset-0 bg-gradient-to-t from-[#0E121B] via-[#0E121B]/75 to-black/30" />
-              <div
-                className="absolute inset-0 opacity-35 pointer-events-none"
-                style={{
-                  background: `radial-gradient(circle at 20% 25%, ${detailItem.ambientColor}55, transparent 60%)`,
-                }}
-              />
+              <div className="absolute inset-0 bg-gradient-to-t from-[#0D0D0D] via-[#0D0D0D]/72 to-[#0D0D0D]/20" />
+              <div className="absolute inset-0 bg-gradient-to-r from-[#0D0D0D]/95 via-[#0D0D0D]/55 to-transparent" />
             </div>
 
-            <div className="relative z-10 w-full p-6 sm:p-8 pt-16">
+            <div className="relative z-10 w-full p-5 sm:p-10 pt-20">
               {/* STATE C: Upcoming Countdown Banner */}
               {visualState === 'upcoming' && (
-                <div className="inline-flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-400/15 border border-amber-400/40 text-amber-200 text-xs font-semibold mb-3">
-                  <CalendarClock className="w-4 h-4 text-amber-300" />
+                <div className="inline-flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-full bg-[#1A1A1A]/90 border border-white/[0.16] text-white text-xs font-medium mb-3">
+                  <CalendarClock className="w-3.5 h-3.5 text-[#FFD700]" />
                   <span>{releaseState.countdownBanner}</span>
                   {releaseState.formattedDateEs && (
                     <>
-                      <span aria-hidden="true">·</span>
-                      <span className="text-amber-100">Se estrena el {releaseState.formattedDateEs}</span>
+                      <span aria-hidden="true" className="text-[#808080]">·</span>
+                      <span className="text-[#B3B3B3]">Se estrena el {releaseState.formattedDateEs}</span>
                     </>
                   )}
                 </div>
               )}
 
-              {/* STATE A: Best Quality Recommended Badge */}
-              {visualState === 'available' && winningSource && (
-                <div className="inline-flex items-center gap-2 text-xs font-medium text-emerald-300 mb-2.5">
-                  {isLowQualityStream(winningSource) ? (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-400/35 text-amber-200">
-                      <AlertTriangle className="w-3.5 h-3.5" />
-                      <span>Única fuente detectada en baja calidad ({winningSource.quality})</span>
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-400/35 text-emerald-200">
-                      <Sparkles className="w-3.5 h-3.5" />
-                      <span>
-                        Recomendada por mayor calidad disponible ({winningSource.quality})
-                      </span>
-                    </span>
-                  )}
-                </div>
+              {/* Content Logo (exact NuvioTV 100px max height) or Inter Display Title */}
+              {detailItem.logoUrl ? (
+                <img
+                  src={detailItem.logoUrl}
+                  alt={detailItem.title}
+                  className="max-h-[84px] sm:max-h-[100px] max-w-[72%] sm:max-w-[440px] w-auto object-contain mb-4 drop-shadow-[0_6px_24px_rgba(0,0,0,0.85)]"
+                />
+              ) : (
+                <h2 className="text-2xl sm:text-4xl font-bold text-white tracking-[-0.02em] leading-[1.12] mb-3">
+                  {detailItem.title}
+                </h2>
               )}
 
-              {/* Clean metadata strip */}
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-300 mb-2">
+              {/* Clean Nuvio metadata strip */}
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-[#B3B3B3] mb-3.5">
                 <span className="font-semibold text-white">
                   {detailItem.kind === 'series' ? 'Serie' : 'Película'}
                 </span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">{detailItem.year}</span>
+                <span aria-hidden="true" className="text-[#808080]">·</span>
+                <span className="tabular-nums">{detailItem.year}</span>
                 {detailItem.durationMinutes > 0 && (
                   <>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono tabular-nums">
+                    <span aria-hidden="true" className="text-[#808080]">·</span>
+                    <span className="tabular-nums">
                       {formatDurationMinutes(detailItem.durationMinutes)}
                     </span>
                   </>
                 )}
                 {detailItem.rating > 0 && (
                   <>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-amber-400 font-mono tabular-nums">
+                    <span aria-hidden="true" className="text-[#808080]">·</span>
+                    <span className="text-[#FFD700] font-semibold tabular-nums">
                       ★ {detailItem.rating.toFixed(1)}
                     </span>
                   </>
                 )}
                 {detailItem.statusLabel && (
                   <>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-sky-200 font-medium">{detailItem.statusLabel}</span>
+                    <span aria-hidden="true" className="text-[#808080]">·</span>
+                    <span className="text-white/90 font-medium">{detailItem.statusLabel}</span>
                   </>
                 )}
                 {detailItem.imdbId && (
                   <>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono text-slate-400">{detailItem.imdbId}</span>
+                    <span aria-hidden="true" className="text-[#808080]">·</span>
+                    <span className="font-mono text-xs text-[#808080]">{detailItem.imdbId}</span>
                   </>
                 )}
-                <span aria-hidden="true">·</span>
+                <span aria-hidden="true" className="text-[#808080]">·</span>
                 <span>{detailItem.ageRating}</span>
                 {isWatched && (
                   <>
-                    <span aria-hidden="true">·</span>
-                    <span className="inline-flex items-center gap-1 text-emerald-300 font-semibold">
+                    <span aria-hidden="true" className="text-[#808080]">·</span>
+                    <span className="inline-flex items-center gap-1 text-white font-semibold">
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       <span>Visto</span>
                     </span>
@@ -656,19 +648,15 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 )}
                 {!isWatched && detailItem.kind === 'series' && watchedEpisodesCount > 0 && (
                   <>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-emerald-300 font-mono tabular-nums">
+                    <span aria-hidden="true" className="text-[#808080]">·</span>
+                    <span className="text-white/90 font-medium tabular-nums">
                       {watchedEpisodesCount}/{sortedEpisodes.length} vistos
                     </span>
                   </>
                 )}
               </div>
 
-              <h2 className="font-display text-2xl sm:text-4xl font-extrabold text-white tracking-tight mb-3">
-                {detailItem.title}
-              </h2>
-
-              {/* Discreet Unified Provider Availability Line (Plex · IPTV · Stremio) */}
+              {/* Discreet Nuvio-native OmniStream Availability Strip (Plex · IPTV · Stremio) */}
               {visualState !== 'upcoming' && (
                 <div
                   data-testid="unified-ecosystem-bar"
@@ -682,32 +670,32 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                     return (
                       <div
                         key={eco.provider}
-                        className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs ${
+                        className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border text-xs ${
                           isRec
-                            ? 'bg-emerald-500/15 border-emerald-400/45 text-white'
+                            ? 'bg-white/[0.14] border-white/40 text-white'
                             : isAvail
-                            ? 'bg-white/[0.07] border-white/15 text-slate-100'
+                            ? 'bg-[#1A1A1A]/90 border-white/[0.14] text-[#E6E6E6]'
                             : isOtherLang
-                            ? 'bg-amber-500/10 border-amber-400/30 text-amber-200'
+                            ? 'bg-[#1A1A1A]/85 border-amber-400/35 text-amber-200'
                             : isOffline
-                            ? 'bg-rose-500/10 border-rose-400/25 text-rose-200'
-                            : 'bg-black/35 border-white/[0.07] text-slate-500'
+                            ? 'bg-[#1A1A1A]/85 border-rose-400/30 text-rose-200'
+                            : 'bg-[#141414]/80 border-white/[0.06] text-[#808080]'
                         }`}
                       >
                         <span
-                          className="w-2 h-2 rounded-full shrink-0"
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
                           style={{
                             backgroundColor: isAvail
-                              ? SOURCE_TYPE_META[eco.provider].color
+                              ? '#FFFFFF'
                               : isOtherLang
-                              ? '#f59e0b'
+                              ? '#FFD700'
                               : isOffline
                               ? '#fb7185'
-                              : '#475569',
+                              : '#525252',
                           }}
                         />
                         <span className="font-semibold">{eco.label}</span>
-                        <span className="text-[11px] opacity-90">
+                        <span className="text-[11px] opacity-85">
                           {scanningSources && eco.provider === 'stremio' && !stremioScanned
                             ? 'Comprobando…'
                             : eco.status}
@@ -829,10 +817,10 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                     <button
                       type="button"
                       onClick={() => toggleWatchedMedia(detailItem.id)}
-                      className={`min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border text-sm font-medium transition-colors cursor-pointer ${
+                      className={`min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 rounded-[12px] border text-sm font-medium transition-colors cursor-pointer ${
                         isWatched
-                          ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-100'
-                          : 'bg-white/[0.07] border-white/10 text-slate-200 hover:bg-white/[0.13]'
+                          ? 'bg-[#303030] border-white/35 text-white'
+                          : 'bg-[#242424]/85 border-white/[0.12] text-[#B3B3B3] hover:text-white hover:bg-[#303030]'
                       }`}
                     >
                       <CheckCircle2 className="w-4 h-4" />
@@ -843,10 +831,10 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setFixMatchOpen((v) => !v)}
-                    className={`min-h-[44px] inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+                    className={`min-h-[44px] inline-flex items-center gap-2 px-3.5 py-2.5 rounded-[12px] border text-xs font-medium transition-colors cursor-pointer ${
                       fixMatchOpen
-                        ? 'bg-amber-400/20 border-amber-400/50 text-amber-200'
-                        : 'bg-white/[0.05] border-white/10 text-slate-300 hover:text-white hover:bg-white/10'
+                        ? 'bg-[#303030] border-white/40 text-white'
+                        : 'bg-[#1A1A1A]/85 border-white/[0.1] text-[#B3B3B3] hover:text-white hover:bg-[#303030]'
                     }`}
                   >
                     <Wrench className="w-3.5 h-3.5" />
@@ -857,8 +845,8 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 {/* Discreet Recommendation Line or Strict Castilian Warning */}
                 <div className="text-xs flex items-center gap-2">
                   {playbackDecision.status === 'ready' ? (
-                    <span className="text-slate-300 font-medium inline-flex items-center gap-1.5">
-                      <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+                    <span className="text-[#B3B3B3] font-medium inline-flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-white" />
                       <span>{playbackDecision.recommendationText}</span>
                     </span>
                   ) : playbackDecision.status === 'no_confirmed_castilian' ? (
@@ -873,50 +861,50 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 {fixMatchOpen && (
                   <form
                     onSubmit={handleSaveManualFix}
-                    className="mt-3 p-4 rounded-xl bg-[#10131C]/95 border border-amber-400/30 space-y-3 max-w-2xl"
+                    className="mt-3 p-4 rounded-[16px] bg-[#161616] border border-white/[0.16] space-y-3 max-w-2xl"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <div className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
+                      <div className="text-xs font-semibold text-white flex items-center gap-1.5">
                         <SlidersHorizontal className="w-3.5 h-3.5" />
                         <span>Corregir identificación (persistente entre sincronizaciones)</span>
                       </div>
                       <button
                         type="button"
                         onClick={() => setFixMatchOpen(false)}
-                        className="text-xs text-slate-400 hover:text-white cursor-pointer"
+                        className="text-xs text-[#808080] hover:text-white cursor-pointer"
                       >
                         Cerrar
                       </button>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                      <label className="text-[11px] text-slate-300 space-y-1">
+                      <label className="text-[11px] text-[#B3B3B3] space-y-1">
                         <span>TMDB ID</span>
                         <input
                           type="text"
                           value={fixTmdbInput}
                           onChange={(e) => setFixTmdbInput(e.target.value)}
                           placeholder="Ej: 438631"
-                          className="w-full px-2.5 py-1.5 rounded-lg bg-black/50 border border-white/15 text-xs text-white font-mono"
+                          className="w-full px-2.5 py-1.5 rounded-[10px] bg-[#0D0D0D] border border-white/[0.14] text-xs text-white font-mono"
                         />
                       </label>
-                      <label className="text-[11px] text-slate-300 space-y-1">
+                      <label className="text-[11px] text-[#B3B3B3] space-y-1">
                         <span>IMDb ID</span>
                         <input
                           type="text"
                           value={fixImdbInput}
                           onChange={(e) => setFixImdbInput(e.target.value)}
                           placeholder="Ej: tt1160419"
-                          className="w-full px-2.5 py-1.5 rounded-lg bg-black/50 border border-white/15 text-xs text-white font-mono"
+                          className="w-full px-2.5 py-1.5 rounded-[10px] bg-[#0D0D0D] border border-white/[0.14] text-xs text-white font-mono"
                         />
                       </label>
-                      <label className="text-[11px] text-slate-300 space-y-1">
+                      <label className="text-[11px] text-[#B3B3B3] space-y-1">
                         <span>Carátula personalizada (URL)</span>
                         <input
                           type="url"
                           value={fixPosterInput}
                           onChange={(e) => setFixPosterInput(e.target.value)}
                           placeholder="https://..."
-                          className="w-full px-2.5 py-1.5 rounded-lg bg-black/50 border border-white/15 text-xs text-white"
+                          className="w-full px-2.5 py-1.5 rounded-[10px] bg-[#0D0D0D] border border-white/[0.14] text-xs text-white"
                         />
                       </label>
                     </div>
@@ -924,7 +912,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                       <div className="flex items-center gap-2">
                         <button
                           type="submit"
-                          className="px-3.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#07080B] text-xs font-bold cursor-pointer"
+                          className="px-3.5 py-1.5 rounded-[10px] bg-white hover:bg-white/90 text-[#0D0D0D] text-xs font-semibold cursor-pointer"
                         >
                           Guardar corrección
                         </button>
@@ -936,14 +924,14 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                               removeManualMatchOverride(ov.id);
                               setFixSavedNotice('Corrección manual deshecha.');
                             }}
-                            className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-rose-500/20 text-xs text-rose-200 cursor-pointer"
+                            className="px-2.5 py-1.5 rounded-[10px] bg-[#242424] hover:bg-rose-500/20 text-xs text-rose-200 cursor-pointer"
                           >
                             Deshacer ({ov.action})
                           </button>
                         ))}
                       </div>
                       {fixSavedNotice && (
-                        <span className="text-[11px] text-emerald-300">{fixSavedNotice}</span>
+                        <span className="text-[11px] text-white">{fixSavedNotice}</span>
                       )}
                     </div>
                   </form>
@@ -953,15 +941,15 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setCollectionMenuOpen((v) => !v)}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.13] border border-white/10 text-slate-200 text-sm font-medium transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-[12px] bg-[#1A1A1A]/90 hover:bg-[#303030] border border-white/[0.1] text-[#B3B3B3] hover:text-white text-sm font-medium transition-colors cursor-pointer"
                   >
                     <FolderPlus className="w-4 h-4" />
                     <span>Colecciones</span>
                   </button>
 
                   {collectionMenuOpen && (
-                    <div className="absolute left-0 sm:right-0 sm:left-auto mt-2 w-64 rounded-xl bg-[#121620] border border-white/15 shadow-2xl p-3 z-30">
-                      <div className="text-xs font-medium text-slate-400 mb-2">Añadir a colección</div>
+                    <div className="absolute left-0 sm:right-0 sm:left-auto mt-2 w-64 rounded-[16px] bg-[#161616] border border-white/[0.14] shadow-2xl p-3 z-30">
+                      <div className="text-xs font-medium text-[#808080] mb-2">Añadir a colección</div>
                       <div className="space-y-1 max-h-40 overflow-y-auto mb-2.5">
                         {activeProfile.collections.map((col) => {
                           const has = col.mediaIds.includes(detailItem.id);
@@ -970,15 +958,15 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                               key={col.id}
                               type="button"
                               onClick={() => toggleMediaInCollection(col.id, detailItem.id)}
-                              className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-white/10 transition-colors"
+                              className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-[10px] text-xs text-[#E6E6E6] hover:bg-[#303030] transition-colors"
                             >
                               <span className="truncate">{col.name}</span>
-                              {has && <Check className="w-3.5 h-3.5 text-sky-400 shrink-0" />}
+                              {has && <Check className="w-3.5 h-3.5 text-white shrink-0" />}
                             </button>
                           );
                         })}
                         {activeProfile.collections.length === 0 && (
-                          <div className="text-xs text-slate-500 py-1">Aún no tienes colecciones.</div>
+                          <div className="text-xs text-[#808080] py-1">Aún no tienes colecciones.</div>
                         )}
                       </div>
                       <form onSubmit={handleCreateAndAssignCollection} className="flex gap-1.5">
@@ -987,11 +975,11 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                           value={newCollectionName}
                           onChange={(e) => setNewCollectionName(e.target.value)}
                           placeholder="Nueva colección..."
-                          className="flex-1 min-w-0 bg-black/40 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500"
+                          className="flex-1 min-w-0 bg-[#0D0D0D] border border-white/[0.12] rounded-[10px] px-2.5 py-1.5 text-xs text-white placeholder:text-[#808080]"
                         />
                         <button
                           type="submit"
-                          className="px-2.5 py-1.5 rounded-lg bg-white text-[#090B10] text-xs font-semibold hover:bg-slate-200"
+                          className="px-2.5 py-1.5 rounded-[10px] bg-white text-[#0D0D0D] text-xs font-semibold hover:bg-white/90"
                         >
                           Crear
                         </button>
@@ -1004,7 +992,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
           </div>
 
           {/* Body Grid */}
-          <div className="p-6 sm:p-8 grid grid-cols-1 lg:grid-cols-3 gap-8">
+          <div className="p-5 sm:p-10 grid grid-cols-1 lg:grid-cols-3 gap-8">
             {/* Left 2 cols: Synopsis, Metadata, Official Watch Providers (if needed), Episodes */}
             <div className="lg:col-span-2 space-y-6">
               <div>
@@ -1268,16 +1256,16 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                       </button>
                     </div>
                     {seasonTabs.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5 bg-[#121620] p-1 rounded-lg border border-white/[0.08]">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         {seasonTabs.slice(0, 20).map((s) => (
                           <button
                             key={s.seasonNumber}
                             type="button"
                             onClick={() => setSelectedSeason(s.seasonNumber)}
-                            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                            className={`px-3.5 py-1.5 rounded-full text-xs font-medium transition-colors cursor-pointer border ${
                               selectedSeason === s.seasonNumber
-                                ? 'bg-white text-[#090B10]'
-                                : 'text-slate-300 hover:text-white'
+                                ? 'bg-white text-[#0D0D0D] border-white font-semibold'
+                                : 'bg-[#1A1A1A] text-[#B3B3B3] border-white/[0.08] hover:text-white hover:bg-[#303030]'
                             }`}
                           >
                             {s.label}
@@ -1288,7 +1276,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                   </div>
 
                   {missingEpisodeCount > 0 && (
-                    <div className="mb-3 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-400/25 text-xs text-amber-200 flex items-center gap-2">
+                    <div className="mb-3 px-3 py-2 rounded-[12px] bg-[#1A1A1A] border border-amber-400/25 text-xs text-amber-200 flex items-center gap-2">
                       <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                       <span>
                         Faltan {missingEpisodeCount} episodio(s) numerado(s) en la Temporada {selectedSeason} en tus fuentes actuales.
@@ -1299,19 +1287,19 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                   {(seasonLoading || xtreamEpisodesLoading) && seasonEpisodes.length === 0 ? (
                     <div className="space-y-3">
                       {xtreamEpisodesLoading && (
-                        <div className="text-xs text-sky-300 flex items-center gap-2">
-                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        <div className="text-xs text-[#B3B3B3] flex items-center gap-2">
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin text-white" />
                           <span>Cargando temporadas y episodios desde IPTV...</span>
                         </div>
                       )}
-                      <div className="space-y-3 animate-pulse">
+                      <div className="space-y-3">
                         {[1, 2, 3].map((k) => (
-                          <div key={k} className="h-24 rounded-xl bg-[#121620] border border-white/[0.06]" />
+                          <div key={k} className="h-24 rounded-[14px] nuvio-shimmer border border-white/[0.06]" />
                         ))}
                       </div>
                     </div>
                   ) : xtreamEpisodesError && seasonEpisodes.length === 0 ? (
-                    <div className="p-4 rounded-xl bg-[#121620] border border-white/[0.08] text-xs text-slate-300">
+                    <div className="p-4 rounded-[14px] bg-[#1A1A1A] border border-white/[0.08] text-xs text-[#B3B3B3]">
                       {xtreamEpisodesError}
                     </div>
                   ) : (
@@ -1329,9 +1317,9 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                         return (
                           <div
                             key={ep.id}
-                            className="flex flex-col sm:flex-row gap-3.5 p-3 rounded-xl bg-[#121620] border border-white/[0.08] hover:border-white/20 transition-colors"
+                            className="flex flex-col sm:flex-row gap-3.5 p-3 rounded-[14px] bg-[#1A1A1A] border-2 border-transparent hover:border-white/35 transition-colors"
                           >
-                            <div className="relative w-full sm:w-44 aspect-video rounded-lg overflow-hidden shrink-0 bg-[#090B10]">
+                            <div className="relative w-full sm:w-44 aspect-video rounded-[10px] overflow-hidden shrink-0 bg-[#242424]">
                               <div className={hideSpoilers && !epWatched ? 'blur-md scale-105 transition-all' : ''}>
                                 <MediaArtwork
                                   src={ep.thumbnail || detailItem.backdrop}
@@ -1349,14 +1337,14 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                                   aria-label={`Reproducir episodio ${ep.episodeNumber}`}
                                   className="absolute inset-0 bg-black/35 hover:bg-black/15 flex items-center justify-center transition-colors cursor-pointer"
                                 >
-                                  <span className="w-9 h-9 rounded-full bg-white/95 text-[#090B10] flex items-center justify-center">
+                                  <span className="w-9 h-9 rounded-full bg-white text-[#0D0D0D] flex items-center justify-center shadow-lg">
                                     <Play className="w-4 h-4 fill-current ml-0.5" />
                                   </span>
                                 </button>
                               )}
                               {epPct > 0 && (
-                                <div className="absolute bottom-0 inset-x-0 h-1 bg-white/25">
-                                  <div className="h-full bg-sky-400" style={{ width: `${epPct}%` }} />
+                                <div className="absolute bottom-0 inset-x-0 h-[3px] bg-white/25">
+                                  <div className="h-full bg-white" style={{ width: `${epPct}%` }} />
                                 </div>
                               )}
                             </div>
@@ -1364,14 +1352,14 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                             <div className="flex-1 min-w-0 flex flex-col justify-between">
                               <div>
                                 <div className="flex items-start justify-between gap-2">
-                                  <div className="font-display text-sm font-semibold text-white">
+                                  <div className="text-[14px] font-semibold text-white">
                                     {ep.episodeNumber}. {ep.title}
                                   </div>
-                                  <span className="font-mono text-xs text-slate-400 shrink-0 tabular-nums">
+                                  <span className="text-xs text-[#808080] shrink-0 tabular-nums">
                                     {ep.durationMinutes} min
                                   </span>
                                 </div>
-                                <p className="text-xs text-slate-400 mt-1 line-clamp-2">
+                                <p className="text-xs text-[#B3B3B3] mt-1 line-clamp-2 leading-relaxed">
                                   {hideSpoilers && !epWatched
                                     ? 'Sinopsis oculta para evitar spoilers (episodio pendiente).'
                                     : ep.synopsis || '(Sin sinopsis en castellano)'}
@@ -1379,7 +1367,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                               </div>
 
                               <div className="flex items-center justify-between gap-2 mt-2.5">
-                                <span className="text-[11px] text-slate-400">
+                                <span className="text-[11px] text-[#808080]">
                                   {playableEpSource
                                     ? `${playableEpSource.serverName} (${playableEpSource.quality})`
                                     : epDateEs || 'Sin fuente vinculada'}
@@ -1389,10 +1377,10 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                                   onClick={() =>
                                     toggleWatchedEpisode(detailItem.id, ep.id, allSeriesEpisodeIds)
                                   }
-                                  className={`inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                                  className={`inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full transition-colors cursor-pointer ${
                                     epWatched
-                                      ? 'bg-emerald-500/15 text-emerald-300'
-                                      : 'text-slate-400 hover:text-white hover:bg-white/10'
+                                      ? 'bg-white/15 text-white'
+                                      : 'text-[#808080] hover:text-white hover:bg-[#303030]'
                                   }`}
                                 >
                                   <CheckCircle2 className="w-3.5 h-3.5" />
@@ -1412,8 +1400,8 @@ export const DetailModal: React.FC<DetailModalProps> = ({
             {/* Right col: All Evaluated Sources (Plex -> IPTV -> Stremio strict priority) */}
             <div id="detail-sources-panel" className="space-y-4">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="font-display text-sm font-semibold text-white flex items-center gap-2">
-                  <Layers className="w-4 h-4 text-amber-400" />
+                <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                  <Layers className="w-4 h-4 text-white" />
                   <span>
                     {playbackDecision.evaluatedSources.length > 0
                       ? `Fuentes (${playbackDecision.evaluatedSources.length}) · Plex → IPTV → Stremio`
@@ -1425,14 +1413,14 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                   onClick={() => void handleRescan()}
                   disabled={scanningSources}
                   title="Reescanear fuentes"
-                  className="p-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-slate-300 hover:text-white transition-colors cursor-pointer disabled:opacity-50"
+                  className="p-1.5 rounded-full bg-[#1A1A1A] hover:bg-[#303030] text-[#B3B3B3] hover:text-white transition-colors cursor-pointer disabled:opacity-50"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${scanningSources ? 'animate-spin' : ''}`} />
                 </button>
               </div>
 
               {detailItem.editions && detailItem.editions.length > 1 && (
-                <div className="p-2.5 rounded-xl bg-white/[0.04] border border-white/[0.08] text-xs text-slate-300">
+                <div className="p-2.5 rounded-[12px] bg-[#1A1A1A] border border-white/[0.08] text-xs text-[#B3B3B3]">
                   <span className="font-semibold text-white">Ediciones detectadas: </span>
                   {detailItem.editions.map((ed) => ed.label).join(' · ')}
                 </div>
@@ -1453,32 +1441,32 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                       return (
                         <div
                           key={src.id}
-                          className={`p-3.5 rounded-xl border transition-colors ${
+                          className={`p-3.5 rounded-[14px] border transition-colors ${
                             isWinner
-                              ? 'bg-emerald-500/[0.09] border-emerald-400/45'
-                              : 'bg-[#121620] border-white/[0.08] hover:border-white/20'
+                              ? 'bg-[#242424] border-white/45'
+                              : 'bg-[#1A1A1A] border-white/[0.08] hover:border-white/25'
                           }`}
                         >
-                          <div className="flex items-start justify-between gap-2 mb-2">
+                          <div className="flex items-start justify-between gap-2 mb-2.5">
                             <div className="min-w-0">
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <span
-                                  className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-black/50 border border-white/10"
+                                  className="font-mono text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#0D0D0D] border border-white/[0.12]"
                                   style={{ color: meta.color }}
                                 >
                                   {getProviderDisplayName(src.sourceType)}
                                 </span>
                                 <span
-                                  className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                                  className={`text-[10px] font-medium px-2 py-0.5 rounded-full ${
                                     ev.castilian.isConfirmedCastilian
-                                      ? 'bg-emerald-500/15 text-emerald-300'
+                                      ? 'bg-white/12 text-white'
                                       : 'bg-amber-500/15 text-amber-200'
                                   }`}
                                 >
                                   {ev.castilian.label}
                                 </span>
                                 {isWinner && (
-                                  <span className="text-[10px] font-bold text-emerald-300">
+                                  <span className="text-[10px] font-semibold text-white">
                                     ★ Recomendada
                                   </span>
                                 )}
@@ -1488,36 +1476,36 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                                   </span>
                                 )}
                                 {src.editionLabel && src.edition && src.edition !== 'theatrical' && (
-                                  <span className="text-[10px] font-medium text-sky-300">
+                                  <span className="text-[10px] font-medium text-[#B3B3B3]">
                                     {src.editionLabel}
                                   </span>
                                 )}
                                 {lowQ && (
-                                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-300 bg-amber-500/15 px-1.5 py-0.5 rounded">
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-300 bg-amber-500/15 px-1.5 py-0.5 rounded-full">
                                     <AlertTriangle className="w-3 h-3" />
                                     Baja calidad
                                   </span>
                                 )}
                               </div>
 
-                              <div className="text-sm font-semibold text-white truncate mt-1">
+                              <div className="text-sm font-semibold text-white truncate mt-1.5">
                                 {src.serverName}
                               </div>
                               {src.streamTitle && (
-                                <div className="text-[11px] text-slate-300 truncate mt-0.5">{src.streamTitle}</div>
+                                <div className="text-[11px] text-[#B3B3B3] truncate mt-0.5">{src.streamTitle}</div>
                               )}
-                              <div className="text-xs text-slate-400 mt-0.5 flex flex-wrap items-center gap-1.5">
+                              <div className="text-xs text-[#808080] mt-0.5 flex flex-wrap items-center gap-1.5">
                                 <span>{src.format.toUpperCase()}</span>
                                 {src.codec && (
                                   <>
                                     <span>·</span>
-                                    <span className="font-mono text-slate-300">{src.codec}</span>
+                                    <span className="font-mono text-[#B3B3B3]">{src.codec}</span>
                                   </>
                                 )}
                                 {src.fileSize && (
                                   <>
                                     <span>·</span>
-                                    <span className="font-mono text-slate-300">{src.fileSize}</span>
+                                    <span className="font-mono text-[#B3B3B3]">{src.fileSize}</span>
                                   </>
                                 )}
                                 {src.bitrateMbps ? ` · ${src.bitrateMbps} Mbps` : ''}
@@ -1525,7 +1513,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                             </div>
 
                             <span
-                              className={`font-mono text-xs font-bold shrink-0 px-2 py-0.5 rounded-md ${
+                              className={`font-mono text-xs font-bold shrink-0 px-2 py-0.5 rounded-full ${
                                 lowQ
                                   ? 'bg-amber-500/15 text-amber-300'
                                   : 'bg-white/10 text-white'
@@ -1541,10 +1529,10 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                             onClick={() =>
                               onPlay(detailItem, src, detailItem.kind === 'series' ? nextEpisode : undefined)
                             }
-                            className={`w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                            className={`w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-[10px] text-xs font-semibold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                               isWinner
-                                ? 'bg-white text-[#07080B] hover:bg-slate-200'
-                                : 'bg-white/[0.08] text-white hover:bg-white/[0.16]'
+                                ? 'bg-white text-[#0D0D0D] hover:bg-white/90'
+                                : 'bg-[#303030] text-white hover:bg-white hover:text-[#0D0D0D]'
                             }`}
                           >
                             <Play className="w-3.5 h-3.5 fill-current" />

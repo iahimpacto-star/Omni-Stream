@@ -431,17 +431,17 @@ export const SourcesSettingsModal: React.FC<SourcesSettingsModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="Ajustes y Fuentes de OmniStream"
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/85 backdrop-blur-md"
+      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-6 bg-black/85 backdrop-blur-md"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-5xl bg-[#0D1017] border border-white/15 rounded-2xl shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+      <div className="w-full max-w-5xl bg-[#0D0D0D] border border-white/[0.12] rounded-[20px] shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-white/10 flex items-center justify-between gap-4">
+        <div className="px-6 py-4 border-b border-white/[0.08] bg-[#141414] flex items-center justify-between gap-4">
           <div>
-            <h2 className="font-display text-xl font-bold text-white">Ajustes</h2>
-            <p className="text-xs text-slate-400 mt-0.5">
+            <h2 className="font-display text-xl font-bold text-white tracking-tight">Ajustes</h2>
+            <p className="text-xs text-[#B3B3B3] mt-0.5">
               Plex, Stremio, IPTV, catálogo unificado en castellano de España y reproducción
             </p>
           </div>
@@ -449,17 +449,17 @@ export const SourcesSettingsModal: React.FC<SourcesSettingsModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Cerrar ajustes"
-            className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
+            className="w-9 h-9 rounded-full bg-[#242424] text-[#B3B3B3] hover:text-white hover:bg-[#303030] flex items-center justify-center transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* 7 Strict Settings Sections */}
+        {/* 7 Strict Settings Sections (Nuvio Monochrome Pill Rail) */}
         <div
           role="tablist"
           aria-label="Secciones de ajustes"
-          className="px-6 py-3 border-b border-white/[0.08] bg-[#121620]/70 flex items-center gap-1.5 overflow-x-auto no-scrollbar"
+          className="px-6 py-3 border-b border-white/[0.08] bg-[#141414]/90 flex items-center gap-1.5 overflow-x-auto no-scrollbar"
         >
           {TABS.map((t) => {
             const Icon = t.icon;
@@ -474,8 +474,10 @@ export const SourcesSettingsModal: React.FC<SourcesSettingsModalProps> = ({
                   setTab(t.id);
                   setFeedback(null);
                 }}
-                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  active ? 'bg-white text-[#090B10]' : 'text-slate-300 hover:text-white hover:bg-white/[0.06]'
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  active
+                    ? 'bg-white text-[#0D0D0D]'
+                    : 'text-[#B3B3B3] hover:text-white hover:bg-[#242424]'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
@@ -509,12 +511,12 @@ export const SourcesSettingsModal: React.FC<SourcesSettingsModalProps> = ({
         )}
 
         {/* Content Body */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+        <div className="flex-1 overflow-y-auto p-6 space-y-6 bg-[#0D0D0D]">
           {/* ===================== 1. GENERAL ===================== */}
           {tab === 'general' && (
             <div className="space-y-6">
               {/* Background Sync Control & Provider Status */}
-              <div className="p-5 rounded-xl bg-[#121620] border border-white/[0.08] space-y-4">
+              <div className="p-5 rounded-2xl bg-[#1A1A1A] border border-white/[0.08] space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h3 className="font-display text-sm font-bold text-white">

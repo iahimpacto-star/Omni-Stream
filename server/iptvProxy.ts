@@ -1,3 +1,4 @@
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import dns from 'node:dns/promises';
 import http from 'node:http';
 import https from 'node:https';
@@ -5,6 +6,20 @@ import net from 'node:net';
 import zlib from 'node:zlib';
 import { PassThrough, Readable } from 'node:stream';
 import express, { type Request, type Response as ExpressResponse, type Router } from 'express';
+
+const IPTV_TRANSCODE_MAX_CONCURRENT = 4;
+let cachedFfmpegAvailable: boolean | null = null;
+
+export function isServerFfmpegAvailable(): boolean {
+  if (cachedFfmpegAvailable !== null) return cachedFfmpegAvailable;
+  try {
+    const res = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore', timeout: 3_000 });
+    cachedFfmpegAvailable = res.status === 0;
+  } catch {
+    cachedFfmpegAvailable = false;
+  }
+  return cachedFfmpegAvailable;
+}
 
 const IPTV_PROXY_MAX_REDIRECTS = 6;
 const IPTV_PROXY_PLAYLIST_TIMEOUT_MS = 45_000;
@@ -733,9 +748,21 @@ export function createIptvProxyRouter(options: CreateIptvProxyOptions = {}): Rou
     next();
   });
 
+  // Track active ffmpeg transcode processes to prevent orphan child processes or provider slot leaks
+  const activeTranscodeProcs = new Set<ChildProcess>();
+
   // 1. GET /api/iptv/health
   router.get('/health', (_req: Request, res: ExpressResponse) => {
-    sendProxyJson(res, 200, { ok: true, mode: 'server-proxy' });
+    const ffmpegAvailable = isServerFfmpegAvailable();
+    sendProxyJson(res, 200, {
+      ok: true,
+      mode: 'server-proxy',
+      ffmpeg: ffmpegAvailable,
+      universalTranscode: ffmpegAvailable,
+      supportedCodecs: ffmpegAvailable
+        ? ['h264', 'hevc', 'vp9', 'av1', 'mpeg2', 'mpeg4', 'ac3', 'eac3', 'dts', 'mp2', 'mp3', 'aac', 'opus', 'flac']
+        : ['h264', 'vp9', 'aac', 'mp3', 'opus'],
+    });
   });
 
   // 2. POST /api/iptv/fetch-playlist
@@ -1240,6 +1267,233 @@ export function createIptvProxyRouter(options: CreateIptvProxyOptions = {}): Rou
       req.off('close', abortUpstream);
       res.off('close', abortUpstream);
     }
+  });
+
+  // 4. GET /api/iptv/transcode — Universal in-app codec engine (FFmpeg)
+  // Converts AC3/E-AC3/DTS/MP2/HEVC/H.265/MPEG-2/MKV/AVI/TS streams into browser-universal H.264 + Stereo AAC
+  // so every IPTV channel plays inside OmniStream without ever leaving the app.
+  router.get('/transcode', async (req: Request, res: ExpressResponse) => {
+    const rawUrl =
+      typeof req.query.url === 'string' ? req.query.url.replace(/[\r\n\t]+/g, '').trim() : '';
+    const rawMode = typeof req.query.mode === 'string' ? req.query.mode.trim().toLowerCase() : 'full';
+    const rawContainer =
+      typeof req.query.container === 'string' ? req.query.container.trim().toLowerCase() : 'mp4';
+    const mode: 'audio' | 'full' = rawMode === 'audio' ? 'audio' : 'full';
+    const container: 'mp4' | 'ts' = rawContainer === 'ts' ? 'ts' : 'mp4';
+
+    if (!rawUrl) {
+      sendProxyJson(res, 400, { error: 'Falta parámetro url para transcodificación IPTV.' });
+      return;
+    }
+
+    if (!isServerFfmpegAvailable()) {
+      sendProxyJson(res, 503, {
+        error: 'Motor universal FFmpeg no disponible en este servidor.',
+        code: 'FFMPEG_UNAVAILABLE',
+      });
+      return;
+    }
+
+    const validated = await validateTarget(rawUrl);
+    if (!validated.ok) {
+      sendProxyJson(res, validated.status, {
+        error: validated.reason,
+        status: validated.status,
+        reason: validated.reason,
+        code: validated.code,
+      });
+      return;
+    }
+
+    // Enforce bounded concurrency: release oldest active transcode if limit reached
+    if (activeTranscodeProcs.size >= IPTV_TRANSCODE_MAX_CONCURRENT) {
+      const oldest = activeTranscodeProcs.values().next().value as ChildProcess | undefined;
+      if (oldest) {
+        activeTranscodeProcs.delete(oldest);
+        try {
+          oldest.kill('SIGKILL');
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+    }
+
+    const ffmpegArgs: string[] = [
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-nostdin',
+      '-user_agent',
+      IPTV_ROTATION_USER_AGENTS[0],
+      '-reconnect',
+      '1',
+      '-reconnect_streamed',
+      '1',
+      '-reconnect_delay_max',
+      '3',
+      '-rw_timeout',
+      '15000000',
+      '-fflags',
+      '+genpts+discardcorrupt',
+      '-analyzeduration',
+      '3000000',
+      '-probesize',
+      '3000000',
+      '-i',
+      validated.url.toString(),
+      '-map',
+      '0:v:0?',
+      '-map',
+      '0:a:0?',
+      '-sn',
+      '-dn',
+    ];
+
+    if (mode === 'audio') {
+      ffmpegArgs.push('-c:v', 'copy');
+    } else {
+      ffmpegArgs.push(
+        '-c:v',
+        'libx264',
+        '-preset',
+        'ultrafast',
+        '-tune',
+        'zerolatency',
+        '-pix_fmt',
+        'yuv420p',
+        '-profile:v',
+        'main',
+        '-g',
+        '50',
+        '-keyint_min',
+        '25',
+        '-sc_threshold',
+        '0',
+        '-maxrate',
+        '4500k',
+        '-bufsize',
+        '9000k'
+      );
+    }
+
+    ffmpegArgs.push(
+      '-c:a',
+      'aac',
+      '-ac',
+      '2',
+      '-ar',
+      '48000',
+      '-b:a',
+      '160k',
+      '-af',
+      'aresample=async=1:first_pts=0'
+    );
+
+    if (container === 'ts') {
+      ffmpegArgs.push('-f', 'mpegts', 'pipe:1');
+    } else {
+      ffmpegArgs.push(
+        '-f',
+        'mp4',
+        '-movflags',
+        'frag_keyframe+empty_moov+default_base_moof+faststart',
+        'pipe:1'
+      );
+    }
+
+    let proc: ChildProcess;
+    try {
+      proc = spawn('ffmpeg', ffmpegArgs, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch {
+      sendProxyJson(res, 500, { error: 'No se pudo iniciar el motor universal de códecs.' });
+      return;
+    }
+
+    activeTranscodeProcs.add(proc);
+    let headersSent = false;
+    let cleanedUp = false;
+    let stderrTail = '';
+
+    const cleanup = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      activeTranscodeProcs.delete(proc);
+      try {
+        if (!proc.killed) {
+          proc.kill('SIGKILL');
+        }
+      } catch {
+        // ignore cleanup failure
+      }
+    };
+
+    const startupTimer = setTimeout(() => {
+      if (!headersSent && !res.writableEnded) {
+        cleanup();
+        sendProxyJson(res, 504, {
+          error: 'Tiempo de espera agotado al preparar los códecs del canal.',
+        });
+      }
+    }, 18_000);
+
+    proc.stderr?.on('data', (chunk: Buffer) => {
+      if (stderrTail.length < 400) {
+        stderrTail += chunk.toString('utf8');
+      }
+    });
+
+    proc.stdout?.on('data', (chunk: Buffer) => {
+      if (!headersSent) {
+        headersSent = true;
+        clearTimeout(startupTimer);
+        if (!res.writableEnded) {
+          res.status(200);
+          res.setHeader('Access-Control-Allow-Origin', '*');
+          res.setHeader('Cache-Control', 'no-store');
+          res.setHeader('Content-Type', container === 'ts' ? 'video/mp2t' : 'video/mp4');
+          res.setHeader('X-OmniStream-Codec-Engine', `ffmpeg-${mode}-${container}`);
+        }
+      }
+      if (!res.writableEnded) {
+        const ok = res.write(chunk);
+        if (!ok && proc.stdout) {
+          proc.stdout.pause();
+          res.once('drain', () => {
+            if (!cleanedUp) proc.stdout?.resume();
+          });
+        }
+      }
+    });
+
+    proc.on('error', () => {
+      clearTimeout(startupTimer);
+      cleanup();
+      if (!headersSent && !res.writableEnded) {
+        sendProxyJson(res, 502, { error: 'Error interno al ejecutar el motor de códecs.' });
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    });
+
+    proc.on('close', (code) => {
+      clearTimeout(startupTimer);
+      cleanup();
+      if (!headersSent && !res.writableEnded) {
+        const detail = stderrTail.trim() ? ' (stream inaccesible o formato dañado)' : '';
+        sendProxyJson(res, 502, {
+          error: `No se pudo decodificar este canal${detail}.`,
+          exitCode: code,
+        });
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    });
+
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+    res.on('error', cleanup);
   });
 
   return router;

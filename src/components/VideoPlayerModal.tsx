@@ -3,9 +3,12 @@ import {
   Activity,
   ArrowLeftRight,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
-  ExternalLink,
+  Cpu,
   FastForward,
+  Folder,
+  History,
   Languages,
   Layers,
   ListVideo,
@@ -17,10 +20,12 @@ import {
   Play,
   RotateCcw,
   RotateCw,
+  Search,
   ShieldAlert,
   SkipForward,
   Star,
   Subtitles,
+  Tv,
   Volume2,
   VolumeX,
   X,
@@ -48,6 +53,9 @@ import { sanitizeExternalUrl } from '../utils/sanitizer';
 import { isUnencryptedHttpUrl } from '../utils/urlPolicy';
 import { canPreservePositionAcrossSources } from '../services/playbackDecisionEngine';
 import { classifyAppError } from '../services/errorClassifier';
+import { detectCodecSupport } from '../services/codecSupport';
+import { getCachedViteDevProxyHealth } from '../services/iptvTransport';
+import type { UniversalCodecMode } from '../utils/streamCandidates';
 import { HlsVideo, type MediaTrackOption, type StreamStats } from './HlsVideo';
 import { ChannelLogo, MediaArtwork, SOURCE_TYPE_META } from './MediaArtwork';
 
@@ -112,9 +120,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const [selectedAudioTrackId, setSelectedAudioTrackId] = useState<number>(0);
   const [selectedSubtitleTrackId, setSelectedSubtitleTrackId] = useState<number>(-1);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [activePopover, setActivePopover] = useState<'none' | 'source' | 'audio' | 'subs' | 'speed' | 'sleep'>('none');
+  const [activePopover, setActivePopover] = useState<'none' | 'source' | 'audio' | 'subs' | 'speed' | 'sleep' | 'codec'>('none');
+  const [codecMode, setCodecMode] = useState<UniversalCodecMode>('auto');
   const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(null);
   const [channelDrawerOpen, setChannelDrawerOpen] = useState(false);
+  const [drawerGroup, setDrawerGroup] = useState<string>('ALL');
+  const [drawerSearch, setDrawerSearch] = useState<string>('');
   const [showTechInfo, setShowTechInfo] = useState(false);
   const [startupMs, setStartupMs] = useState<number | null>(null);
   const [lastSanitizedError, setLastSanitizedError] = useState<string | null>(null);
@@ -152,6 +163,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     setNextSeasonEpisodeFallback(null);
     setStartupMs(null);
     setLastSanitizedError(null);
+    setCodecMode('auto');
     playbackStartTsRef.current = Date.now();
     autoSkippedIntroForRef.current = null;
   }, [session.mediaItem?.id, session.episode?.id, session.channel?.id]);
@@ -445,7 +457,80 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     return list.find((p) => p.startTime <= now && p.endTime > now);
   }, [isLive, session.channel, epgByChannel]);
 
-  // Virtualized Live TV slide-out channel drawer
+  const primaryFavList = state.favoriteChannelLists[0];
+  const favChannelSet = useMemo(
+    () => new Set(primaryFavList?.channelIds || []),
+    [primaryFavList]
+  );
+
+  const codecSupportSummary = useMemo(
+    () =>
+      detectCodecSupport({
+        serverTranscodeAvailable: getCachedViteDevProxyHealth() === true,
+      }),
+    []
+  );
+
+  const recentChannelIds = useMemo(() => {
+    const ids: string[] = [];
+    if (state.lastChannelId) ids.push(state.lastChannelId);
+    if (state.previousChannelId && state.previousChannelId !== state.lastChannelId) {
+      ids.push(state.previousChannelId);
+    }
+    return ids;
+  }, [state.lastChannelId, state.previousChannelId]);
+
+  // TiviMate 2-Level Overlay Groups (Todos, Favoritos, Recientes + IPTV Groups)
+  const drawerGroups = useMemo(() => {
+    const counts = new Map<string, number>();
+    let favCount = 0;
+    let recentCount = 0;
+    const recentSet = new Set(recentChannelIds);
+    for (const ch of liveChannels) {
+      const g = ch.effectiveGroup || 'General';
+      counts.set(g, (counts.get(g) || 0) + 1);
+      if (favChannelSet.has(ch.id)) favCount += 1;
+      if (recentSet.has(ch.id)) recentCount += 1;
+    }
+    const orderedGroups = Array.from(counts.entries())
+      .sort((a, b) => a[0].localeCompare(b[0], 'es'))
+      .map(([name, count]) => ({ id: name, label: name, count }));
+
+    return [
+      { id: 'ALL', label: 'Todos los canales', count: liveChannels.length },
+      { id: 'FAV', label: 'Favoritos', count: favCount },
+      { id: 'RECENT', label: 'Recientes', count: recentCount },
+      ...orderedGroups,
+    ];
+  }, [liveChannels, favChannelSet, recentChannelIds]);
+
+  const drawerFilteredChannels = useMemo(() => {
+    let list = liveChannels;
+    if (drawerGroup === 'FAV') {
+      list = list.filter((c) => favChannelSet.has(c.id));
+    } else if (drawerGroup === 'RECENT') {
+      const order = new Map<string, number>();
+      recentChannelIds.forEach((id, idx) => order.set(id, idx));
+      list = list
+        .filter((c) => order.has(c.id))
+        .sort((a, b) => (order.get(a.id) ?? 9999) - (order.get(b.id) ?? 9999));
+    } else if (drawerGroup !== 'ALL') {
+      list = list.filter((c) => (c.effectiveGroup || 'General') === drawerGroup);
+    }
+
+    const q = drawerSearch.trim().toLowerCase();
+    if (q) {
+      list = list.filter(
+        (c) =>
+          c.effectiveName.toLowerCase().includes(q) ||
+          String(c.effectiveNumber).includes(q) ||
+          c.effectiveGroup.toLowerCase().includes(q)
+      );
+    }
+    return list;
+  }, [liveChannels, drawerGroup, favChannelSet, recentChannelIds, drawerSearch]);
+
+  // Virtualized Live TV TiviMate channel column
   const {
     scrollRef: drawerScrollRef,
     startIndex: drawerStart,
@@ -453,18 +538,17 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     paddingTop: drawerPadTop,
     paddingBottom: drawerPadBottom,
   } = useContainerVirtualizer({
-    itemCount: liveChannels.length,
+    itemCount: drawerFilteredChannels.length,
     itemHeight: 62,
     overscan: 8,
     defaultViewportHeight: 640,
   });
 
   const windowedDrawerChannels = useMemo(
-    () => liveChannels.slice(drawerStart, drawerEnd),
-    [liveChannels, drawerStart, drawerEnd]
+    () => drawerFilteredChannels.slice(drawerStart, drawerEnd),
+    [drawerFilteredChannels, drawerStart, drawerEnd]
   );
 
-  const primaryFavList = state.favoriteChannelLists[0];
   const isFavChannel = Boolean(
     isLive &&
       session.channel &&
@@ -607,16 +691,19 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       } else if (e.key === ' ' || e.key === 'k') {
         e.preventDefault();
         togglePlay();
+      } else if (e.key === 'ArrowLeft' && isLive && !channelDrawerOpen) {
+        e.preventDefault();
+        setChannelDrawerOpen(true);
       } else if (e.key === 'ArrowLeft' && !isLive) {
         e.preventDefault();
         seekBy(-seekStep);
       } else if (e.key === 'ArrowRight' && !isLive) {
         e.preventDefault();
         seekBy(seekStep);
-      } else if (e.key === 'ArrowUp' && isLive) {
+      } else if (e.key === 'ArrowUp' && isLive && !channelDrawerOpen) {
         e.preventDefault();
         zapChannel(1);
-      } else if (e.key === 'ArrowDown' && isLive) {
+      } else if (e.key === 'ArrowDown' && isLive && !channelDrawerOpen) {
         e.preventDefault();
         zapChannel(-1);
       } else if ((e.key.toLowerCase() === 'l' || e.key === 'Backspace') && isLive && previousChannel) {
@@ -851,6 +938,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         <HlsVideo
           src={streamUrl}
           format={streamFormat}
+          codecMode={codecMode}
+          bufferProfile={state.settings.bufferProfile}
           videoRef={videoRef}
           autoPlay
           muted={isMuted}
@@ -868,6 +957,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             setDiscoveredSubtitleTracks(sTracks);
           }}
           onFatalError={handleStreamFatalError}
+          onRequestUniversalCodec={() => {
+            setCodecMode('universal');
+            setExternalNotice('Motor Universal activado (H.264 + AAC estéreo dentro de la app)');
+          }}
           onOpenExternalPlayer={handleOpenExternalPlayer}
           onLaunchNativePlayer={nativeUniversalAvailable ? handleLaunchNativeUniversal : undefined}
           onEnded={() => {
@@ -982,6 +1075,18 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             <span className="text-slate-400">Fotogramas perdidos</span>
             <span className="font-mono tabular-nums">
               {droppedFrames} / {totalFrames}
+            </span>
+          </div>
+          <div className="flex justify-between text-slate-300">
+            <span className="text-slate-400">Motor de códecs</span>
+            <span className="font-mono text-[11px] text-sky-300 truncate max-w-[165px]">
+              {codecSupportSummary.platform === 'android_libvlc'
+                ? 'LibVLC Universal'
+                : codecMode === 'universal'
+                  ? 'FFmpeg H.264 + AAC'
+                  : codecMode === 'audio'
+                    ? 'FFmpeg Audio AAC'
+                    : 'Auto (MSE + FFmpeg)'}
             </span>
           </div>
           {startupMs !== null && (
@@ -1129,12 +1234,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 size="md"
               />
               <div className="min-w-0">
-                <div className="flex items-center gap-2 text-xs text-slate-300">
-                  <span className="font-semibold text-rose-400">EN DIRECTO</span>
+                <div className="flex items-center gap-2 text-xs text-[#B3B3B3]">
+                  <span className="font-semibold text-[#E5A00D]">EN DIRECTO</span>
                   <span>·</span>
                   <span className="font-mono">Canal {session.channel.number}</span>
                   <span>·</span>
-                  <span className="font-mono text-sky-300">{session.channel.quality}</span>
+                  <span className="font-mono text-white">{session.channel.quality}</span>
                 </div>
                 <h2 className="font-display text-lg font-bold text-white truncate">
                   {session.channel.name}
@@ -1144,10 +1249,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             </div>
           ) : (
             <div className="min-w-0">
-              <div className="text-xs text-slate-300 flex items-center gap-2">
+              <div className="text-xs text-[#B3B3B3] flex items-center gap-2">
                 <span>{activeSource?.serverName}</span>
                 <span>·</span>
-                <span className="font-mono text-sky-300">{activeSource?.quality}</span>
+                <span className="font-mono text-white">{activeSource?.quality}</span>
               </div>
               <h2 className="font-display text-lg sm:text-xl font-bold text-white truncate">
                 {session.mediaItem?.title}
@@ -1164,26 +1269,87 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           {streamIsHttp && (
             <span
               title="Este stream de vídeo se transmite sobre HTTP sin cifrar"
-              className="hidden md:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/40 text-[11px] font-semibold text-amber-200"
+              className="hidden md:inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-amber-500/20 border border-amber-400/40 text-[11px] font-semibold text-amber-200"
             >
               <ShieldAlert className="w-3.5 h-3.5" />
               <span>HTTP sin cifrar</span>
             </span>
           )}
 
-          <button
-            type="button"
-            data-focusable="true"
-            data-testid="player-external-btn"
-            onClick={handleOpenExternalPlayer}
-            title="Abrir en reproductor externo (VLC / MX)"
-            aria-label="Abrir en reproductor externo (VLC / MX)"
-            className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-medium text-white cursor-pointer"
-          >
-            <ExternalLink className="w-4 h-4 shrink-0" />
-            <span className="hidden xl:inline">Abrir en reproductor externo (VLC / MX)</span>
-            <span className="xl:hidden">VLC / MX</span>
-          </button>
+          {/* In-app Universal Codec Engine Selector (no leaving the app!) */}
+          <div className="relative">
+            <button
+              type="button"
+              data-focusable="true"
+              data-testid="player-codec-btn"
+              onClick={() => setActivePopover((p) => (p === 'codec' ? 'none' : 'codec'))}
+              title="Seleccionar motor de códecs dentro de la app"
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-full border text-xs font-medium cursor-pointer transition-colors ${
+                codecMode !== 'auto'
+                  ? 'bg-white text-[#0D0D0D] border-white font-semibold'
+                  : 'bg-[#1A1A1A]/85 hover:bg-[#242424] border-white/[0.14] text-white'
+              }`}
+            >
+              <Cpu className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">
+                {codecMode === 'auto'
+                  ? 'Códecs: Auto'
+                  : codecMode === 'audio'
+                    ? 'Audio AAC'
+                    : 'Universal'}
+              </span>
+            </button>
+            {activePopover === 'codec' && (
+              <div className="absolute top-12 right-0 w-72 rounded-[18px] bg-[#161616]/95 backdrop-blur-xl border border-white/[0.14] p-2 shadow-2xl z-40 space-y-1">
+                <div className="px-2 py-1 text-[11px] font-semibold text-[#B3B3B3]">
+                  Motor de códecs (en la app)
+                </div>
+                {(
+                  [
+                    {
+                      id: 'auto' as const,
+                      label: 'Automático (Directo + Fallback FFmpeg)',
+                      desc: 'Máxima velocidad; activa FFmpeg si falla el códec.',
+                    },
+                    {
+                      id: 'audio' as const,
+                      label: 'Audio Universal (AC3 / E-AC3 / DTS → AAC)',
+                      desc: 'Usa esto si ves la imagen pero no se oye el canal.',
+                    },
+                    {
+                      id: 'universal' as const,
+                      label: 'Universal Completo (H.264 + AAC)',
+                      desc: 'Decodifica HEVC/H.265, MPEG-2, MKV y cualquier audio.',
+                    },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      setCodecMode(opt.id);
+                      setActivePopover('none');
+                      setExternalNotice(`Motor de códecs cambiado a: ${opt.label}`);
+                    }}
+                    className={`w-full text-left px-2.5 py-2 rounded-lg transition-colors cursor-pointer ${
+                      codecMode === opt.id
+                        ? 'bg-amber-400 text-[#08090C]'
+                        : 'text-slate-200 hover:bg-white/10'
+                    }`}
+                  >
+                    <div className="text-xs font-semibold">{opt.label}</div>
+                    <div
+                      className={`text-[10px] mt-0.5 ${
+                        codecMode === opt.id ? 'text-[#08090C]/80' : 'text-slate-400'
+                      }`}
+                    >
+                      {opt.desc}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
 
           {isLive && session.channel && (
             <>
@@ -1201,11 +1367,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               </button>
               <button
                 type="button"
+                data-testid="player-tivimate-drawer-btn"
                 onClick={() => setChannelDrawerOpen((v) => !v)}
-                className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-medium text-white cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-xs font-bold text-[#08090C] cursor-pointer"
               >
                 <ListVideo className="w-4 h-4" />
-                <span className="hidden sm:inline">Canales y EPG</span>
+                <span className="hidden sm:inline">Grupos y canales</span>
               </button>
             </>
           )}
@@ -1249,23 +1416,24 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 if (videoRef.current) videoRef.current.currentTime = val;
                 setCurrentTime(val);
               }}
-              className="w-full h-1.5 accent-sky-400 cursor-pointer"
+              className="w-full h-1.5 accent-white cursor-pointer"
             />
-            <div className="flex items-center justify-between text-xs font-mono text-slate-300 mt-1 tabular-nums">
-              <span>{formatVideoSeconds(currentTime)}</span>
+            <div className="flex items-center justify-between text-xs font-mono text-[#B3B3B3] mt-1 tabular-nums">
+              <span className="text-white">{formatVideoSeconds(currentTime)}</span>
               {estimatedFinishClock && (
-                <span className="text-slate-400">Termina a las {estimatedFinishClock}</span>
+                <span className="text-[#808080]">Termina a las {estimatedFinishClock}</span>
               )}
               <span>-{formatVideoSeconds(remainingSec)}</span>
             </div>
           </div>
         ) : (
           currentEpg && (
-            <div className="mb-3.5 flex items-center justify-between text-xs text-slate-300">
+            <div className="mb-3.5 flex items-center justify-between text-xs text-[#B3B3B3]">
               <span>
-                {currentEpg.title} · <span className="text-slate-400">{currentEpg.category}</span>
+                <strong className="text-white font-semibold">{currentEpg.title}</strong> ·{' '}
+                <span className="text-[#808080]">{currentEpg.category}</span>
               </span>
-              <span className="font-mono tabular-nums">
+              <span className="font-mono text-amber-400 tabular-nums">
                 {formatClockTime(currentEpg.startTime)} – {formatClockTime(currentEpg.endTime)}
               </span>
             </div>
@@ -1280,7 +1448,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               type="button"
               onClick={togglePlay}
               aria-label={isPlaying ? 'Pausar' : 'Reproducir'}
-              className="w-11 h-11 rounded-full bg-white text-[#090B10] hover:bg-slate-200 flex items-center justify-center transition-colors cursor-pointer"
+              className="w-11 h-11 rounded-full bg-white text-[#0D0D0D] hover:bg-neutral-200 flex items-center justify-center transition-colors cursor-pointer"
             >
               {isPlaying ? <Pause className="w-5 h-5 fill-current" /> : <Play className="w-5 h-5 fill-current ml-0.5" />}
             </button>
@@ -1381,14 +1549,14 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setActivePopover((p) => (p === 'source' ? 'none' : 'source'))}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-medium text-white cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#1A1A1A]/85 hover:bg-[#242424] border border-white/[0.12] text-xs font-medium text-white cursor-pointer"
                 >
                   <Layers className="w-3.5 h-3.5" />
                   <span>{activeSource?.quality || 'Fuente'}</span>
                 </button>
                 {activePopover === 'source' && (
-                  <div className="absolute bottom-12 right-0 w-72 rounded-xl bg-[#121620]/95 backdrop-blur-xl border border-white/15 p-2 shadow-2xl">
-                    <div className="px-2 py-1 text-[11px] font-semibold text-slate-400">
+                  <div className="absolute bottom-12 right-0 w-72 rounded-[18px] bg-[#161616]/95 backdrop-blur-xl border border-white/[0.14] p-2 shadow-2xl">
+                    <div className="px-2 py-1 text-[11px] font-semibold text-[#B3B3B3]">
                       Cambiar fuente al vuelo
                     </div>
                     {availableSources.map((src) => (
@@ -1399,19 +1567,23 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                           onUpdateSession({ ...session, streamSource: src });
                           setActivePopover('none');
                         }}
-                        className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs text-left cursor-pointer ${
+                        className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-xs text-left cursor-pointer ${
                           src.id === activeSource?.id
-                            ? 'bg-sky-500/20 text-white'
-                            : 'text-slate-300 hover:bg-white/10'
+                            ? 'bg-white text-[#0D0D0D] font-semibold'
+                            : 'text-[#B3B3B3] hover:bg-white/[0.08] hover:text-white'
                         }`}
                       >
                         <div className="min-w-0">
                           <div className="font-medium truncate">{src.serverName}</div>
-                          <div className="text-[10px] text-slate-400">
+                          <div
+                            className={`text-[10px] ${
+                              src.id === activeSource?.id ? 'text-[#0D0D0D]/70' : 'text-[#808080]'
+                            }`}
+                          >
                             {SOURCE_TYPE_META[src.sourceType].label} · {src.format.toUpperCase()}
                           </div>
                         </div>
-                        <span className="font-mono text-sky-300 shrink-0">{src.quality}</span>
+                        <span className="font-mono shrink-0">{src.quality}</span>
                       </button>
                     ))}
                   </div>
@@ -1425,14 +1597,14 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setActivePopover((p) => (p === 'audio' ? 'none' : 'audio'))}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-medium text-white cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#1A1A1A]/85 hover:bg-[#242424] border border-white/[0.12] text-xs font-medium text-white cursor-pointer"
                 >
                   <Languages className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">Audio</span>
                 </button>
                 {activePopover === 'audio' && (
-                  <div className="absolute bottom-12 right-0 w-52 rounded-xl bg-[#121620]/95 backdrop-blur-xl border border-white/15 p-1.5 shadow-2xl">
-                    <div className="px-2 py-1 text-[11px] font-semibold text-slate-400">Pista de audio</div>
+                  <div className="absolute bottom-12 right-0 w-52 rounded-[18px] bg-[#161616]/95 backdrop-blur-xl border border-white/[0.14] p-1.5 shadow-2xl">
+                    <div className="px-2 py-1 text-[11px] font-semibold text-[#B3B3B3]">Pista de audio</div>
                     {audioTracks.map((tr) => (
                       <button
                         key={tr.id}
@@ -1441,8 +1613,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                           setSelectedAudioTrackId(tr.id);
                           setActivePopover('none');
                         }}
-                        className={`w-full text-left px-2.5 py-2 rounded-lg text-xs cursor-pointer ${
-                          selectedAudioTrackId === tr.id ? 'bg-white text-[#090B10] font-semibold' : 'text-slate-200 hover:bg-white/10'
+                        className={`w-full text-left px-2.5 py-2 rounded-xl text-xs cursor-pointer ${
+                          selectedAudioTrackId === tr.id ? 'bg-white text-[#0D0D0D] font-semibold' : 'text-[#B3B3B3] hover:bg-white/[0.08] hover:text-white'
                         }`}
                       >
                         {tr.label}
@@ -1459,14 +1631,14 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setActivePopover((p) => (p === 'subs' ? 'none' : 'subs'))}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-medium text-white cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#1A1A1A]/85 hover:bg-[#242424] border border-white/[0.12] text-xs font-medium text-white cursor-pointer"
                 >
                   <Subtitles className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">Subtítulos</span>
                 </button>
                 {activePopover === 'subs' && (
-                  <div className="absolute bottom-12 right-0 w-60 rounded-xl bg-[#121620]/95 backdrop-blur-xl border border-white/15 p-2 shadow-2xl space-y-2">
-                    <div className="px-2 py-0.5 text-[11px] font-semibold text-slate-400">Subtítulos</div>
+                  <div className="absolute bottom-12 right-0 w-60 rounded-[18px] bg-[#161616]/95 backdrop-blur-xl border border-white/[0.14] p-2 shadow-2xl space-y-2">
+                    <div className="px-2 py-0.5 text-[11px] font-semibold text-[#B3B3B3]">Subtítulos</div>
                     {subtitleTracks.map((sub) => (
                       <button
                         key={sub.id}
@@ -1632,66 +1804,161 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         </div>
       </div>
 
-      {/* ===================== LIVE TV SLIDE-OUT CHANNEL DRAWER ===================== */}
+      {/* ===================== TIVIMATE 2-LEVEL OVERLAY (GRUPOS -> CANALES) ===================== */}
       {isLive && channelDrawerOpen && (
         <aside
           onClick={(e) => e.stopPropagation()}
-          aria-label="Lista rápida de canales"
-          className="absolute top-0 right-0 bottom-0 z-30 w-80 sm:w-96 bg-[#0E121B]/95 backdrop-blur-xl border-l border-white/15 flex flex-col shadow-2xl"
+          data-testid="player-tivimate-overlay"
+          aria-label="Menú TiviMate de grupos y canales"
+          className="absolute top-0 left-0 bottom-0 z-30 w-full max-w-[660px] bg-[#090C12]/96 backdrop-blur-xl border-r border-white/15 flex flex-col shadow-2xl"
         >
-          <div className="px-4 py-4 border-b border-white/10 flex items-center justify-between">
-            <div>
-              <h3 className="font-display text-base font-bold text-white">Canales en Directo</h3>
-              <p className="text-[11px] text-slate-400">Cambia de canal sin salir del vídeo</p>
+          {/* Overlay Header */}
+          <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between gap-3 bg-[#0D111A]">
+            <div className="flex items-center gap-2 min-w-0">
+              <Tv className="w-4 h-4 text-amber-400 shrink-0" />
+              <div className="min-w-0">
+                <h3 className="font-display text-sm font-bold text-white truncate">
+                  Menú de canales · Grupos y EPG
+                </h3>
+                <p className="text-[11px] text-slate-400 truncate">
+                  Selecciona grupo a la izquierda y cambia de canal sin salir del vídeo
+                </p>
+              </div>
             </div>
             <button
               type="button"
               onClick={() => setChannelDrawerOpen(false)}
-              aria-label="Cerrar panel de canales"
-              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
+              aria-label="Cerrar menú de canales"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
-          <div ref={drawerScrollRef} className="flex-1 overflow-y-auto p-2.5">
-            {drawerPadTop > 0 && <div style={{ height: `${drawerPadTop}px` }} aria-hidden="true" />}
-            <div className="space-y-1.5">
-              {windowedDrawerChannels.map((ch) => {
-                const active = ch.id === session.channel?.id;
-                const now = Date.now();
-                const chProgs =
-                  epgByChannel.get(ch.id) || (ch.epgId ? epgByChannel.get(ch.epgId) : undefined) || [];
-                const prog = chProgs.find((p) => p.startTime <= now && p.endTime > now);
+
+          {/* 2-Column TiviMate Overlay: Left = Groups, Right = Channels */}
+          <div className="flex-1 min-h-0 grid grid-cols-[175px_1fr] sm:grid-cols-[220px_1fr]">
+            {/* Level 1: Groups Column */}
+            <div className="border-r border-white/10 overflow-y-auto bg-[#0B0E15] divide-y divide-white/[0.04]">
+              {drawerGroups.map((grp) => {
+                const active = drawerGroup === grp.id;
                 return (
                   <button
-                    key={ch.id}
+                    key={grp.id}
                     type="button"
-                    onClick={() => {
-                      recordChannelWatch(ch.id);
-                      onUpdateSession({ mode: 'live', channel: ch });
-                    }}
-                    className={`w-full flex items-center gap-3 p-2.5 rounded-xl text-left transition-colors cursor-pointer ${
+                    onClick={() => setDrawerGroup(grp.id)}
+                    className={`w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
                       active
-                        ? 'bg-sky-500/20 border border-sky-400/40'
-                        : 'hover:bg-white/[0.06] border border-transparent'
+                        ? 'bg-amber-400 text-[#08090C] font-bold'
+                        : 'text-slate-300 hover:bg-white/[0.06] hover:text-white'
                     }`}
                   >
-                    <ChannelLogo name={ch.effectiveName} logo={ch.logo} color={ch.logoColor} size="sm" />
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-semibold text-white truncate">
-                        <span className="font-mono text-slate-400 mr-1.5">{ch.effectiveNumber}</span>
-                        {ch.effectiveName}
-                      </div>
-                      <div className="text-[11px] text-slate-400 truncate mt-0.5">
-                        {prog ? prog.title : ch.effectiveGroup}
-                      </div>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {grp.id === 'FAV' ? (
+                        <Star className={`w-3.5 h-3.5 shrink-0 ${active ? 'fill-current' : 'text-amber-400'}`} />
+                      ) : grp.id === 'RECENT' ? (
+                        <History className={`w-3.5 h-3.5 shrink-0 ${active ? '' : 'text-sky-400'}`} />
+                      ) : (
+                        <Folder className={`w-3.5 h-3.5 shrink-0 ${active ? '' : 'text-slate-500'}`} />
+                      )}
+                      <span className="text-xs truncate">{grp.label}</span>
                     </div>
-                    <span className="font-mono text-[10px] text-sky-300 shrink-0">{ch.quality}</span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span
+                        className={`font-mono text-[10px] tabular-nums ${
+                          active ? 'text-[#08090C]/80' : 'text-slate-500'
+                        }`}
+                      >
+                        {grp.count}
+                      </span>
+                      <ChevronRight className={`w-3 h-3 ${active ? 'text-[#08090C]' : 'text-slate-600'}`} />
+                    </div>
                   </button>
                 );
               })}
             </div>
-            {drawerPadBottom > 0 && <div style={{ height: `${drawerPadBottom}px` }} aria-hidden="true" />}
+
+            {/* Level 2: Channels Column */}
+            <div className="flex flex-col min-h-0">
+              <div className="p-2.5 border-b border-white/[0.08] bg-[#0D111A]">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={drawerSearch}
+                    onChange={(e) => setDrawerSearch(e.target.value)}
+                    placeholder="Buscar canal en este grupo..."
+                    className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-[#070A10] border border-white/10 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
+                  />
+                  {drawerSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setDrawerSearch('')}
+                      aria-label="Limpiar búsqueda"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div ref={drawerScrollRef} className="flex-1 overflow-y-auto p-2">
+                {drawerPadTop > 0 && <div style={{ height: `${drawerPadTop}px` }} aria-hidden="true" />}
+                <div className="space-y-1">
+                  {windowedDrawerChannels.map((ch) => {
+                    const active = ch.id === session.channel?.id;
+                    const now = Date.now();
+                    const chProgs =
+                      epgByChannel.get(ch.id) || (ch.epgId ? epgByChannel.get(ch.epgId) : undefined) || [];
+                    const prog = chProgs.find((p) => p.startTime <= now && p.endTime > now);
+                    const pct = prog
+                      ? Math.min(
+                          100,
+                          Math.max(
+                            2,
+                            Math.round(((now - prog.startTime) / Math.max(1, prog.endTime - prog.startTime)) * 100)
+                          )
+                        )
+                      : 0;
+                    return (
+                      <button
+                        key={ch.id}
+                        type="button"
+                        onClick={() => {
+                          recordChannelWatch(ch.id);
+                          onUpdateSession({ mode: 'live', channel: ch });
+                        }}
+                        className={`w-full flex items-center gap-2.5 p-2 rounded-lg text-left transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-amber-400/20 border border-amber-400/50'
+                            : 'hover:bg-white/[0.06] border border-transparent'
+                        }`}
+                      >
+                        <span className="w-7 text-right font-mono text-[11px] text-slate-400 shrink-0 tabular-nums">
+                          {String(ch.effectiveNumber).padStart(2, '0')}
+                        </span>
+                        <ChannelLogo name={ch.effectiveName} logo={ch.logo} color={ch.logoColor} size="sm" />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-semibold text-white truncate">
+                            {ch.effectiveName}
+                          </div>
+                          <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                            {prog ? prog.title : ch.effectiveGroup}
+                          </div>
+                          {prog && (
+                            <div className="mt-1 h-[2px] rounded-full bg-white/10 overflow-hidden">
+                              <div className="h-full bg-amber-400" style={{ width: `${pct}%` }} />
+                            </div>
+                          )}
+                        </div>
+                        <span className="font-mono text-[10px] text-amber-300 shrink-0">{ch.quality}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {drawerPadBottom > 0 && <div style={{ height: `${drawerPadBottom}px` }} aria-hidden="true" />}
+              </div>
+            </div>
           </div>
         </aside>
       )}

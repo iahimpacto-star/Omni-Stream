@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import mpegts from 'mpegts.js';
 import { Capacitor } from '@capacitor/core';
-import { ExternalLink } from 'lucide-react';
+import { RefreshCw, ShieldCheck } from 'lucide-react';
 import { CapacitorHlsLoader } from '../services/capacitorHlsLoader';
 import { checkViteDevProxyHealth, getCachedViteDevProxyHealth } from '../services/iptvTransport';
 import type { AspectRatioMode } from '../types/media';
@@ -10,6 +10,7 @@ import {
   getAndroidRelayConfig,
   getPlayableCandidates,
   type PlayableCandidate,
+  type UniversalCodecMode,
 } from '../utils/streamCandidates';
 
 export interface StreamStats {
@@ -25,6 +26,8 @@ export interface StreamStats {
     | 'MPEG-TS (mpegts.js)'
     | 'MPEG-TS (Android Directo)'
     | 'MPEG-TS (Proxy)'
+    | 'Motor Universal (Audio AAC)'
+    | 'Motor Universal (H.264 + AAC)'
     | 'MP4 / WebM';
   state: 'loading' | 'playing' | 'paused' | 'fallback';
 }
@@ -38,6 +41,8 @@ export interface MediaTrackOption {
 interface HlsVideoProps {
   src: string;
   format?: 'hls' | 'mp4';
+  codecMode?: UniversalCodecMode;
+  bufferProfile?: 'auto' | 'fast_start' | 'balanced' | 'unstable';
   videoRef?: React.RefObject<HTMLVideoElement | null>;
   autoPlay?: boolean;
   muted?: boolean;
@@ -54,6 +59,7 @@ interface HlsVideoProps {
   onTracksUpdate?: (audioTracks: MediaTrackOption[], subtitleTracks: MediaTrackOption[]) => void;
   onEnded?: () => void;
   onFatalError?: (reason?: string) => void;
+  onRequestUniversalCodec?: () => void;
   onOpenExternalPlayer?: () => void;
   onLaunchNativePlayer?: () => void;
 }
@@ -64,6 +70,11 @@ function isLikelyUnsupportedCodecUrl(url: string): boolean {
 }
 
 function resolveProtocolLabel(candidate: PlayableCandidate, isNative: boolean): StreamStats['protocol'] {
+  if (candidate.engineHint === 'transcode') {
+    return candidate.transcodeMode === 'audio'
+      ? 'Motor Universal (Audio AAC)'
+      : 'Motor Universal (H.264 + AAC)';
+  }
   if (candidate.engineHint === 'mpegts') {
     if (candidate.isAndroidRelay) return 'MPEG-TS (Android Directo)';
     return candidate.isProxied ? 'MPEG-TS (Proxy)' : 'MPEG-TS (mpegts.js)';
@@ -79,9 +90,23 @@ function resolveProtocolLabel(candidate: PlayableCandidate, isNative: boolean): 
   return 'MP4 / WebM';
 }
 
+function pickPreferredSpanishAudioTrackId(tracks: MediaTrackOption[]): number | null {
+  const esEs = tracks.find((t) =>
+    /\b(es-es|castellano|español\s*\(españa\)|spain)\b/i.test(`${t.lang || ''} ${t.label}`)
+  );
+  if (esEs) return esEs.id;
+  const es = tracks.find((t) =>
+    /\b(es|spa|esp|español|spanish)\b/i.test(`${t.lang || ''} ${t.label}`) &&
+    !/latino|es-419|mx/i.test(`${t.lang || ''} ${t.label}`)
+  );
+  return es ? es.id : null;
+}
+
 export const HlsVideo: React.FC<HlsVideoProps> = ({
   src,
   format,
+  codecMode = 'auto',
+  bufferProfile = 'auto',
   videoRef: externalRef,
   autoPlay = true,
   muted = false,
@@ -98,7 +123,7 @@ export const HlsVideo: React.FC<HlsVideoProps> = ({
   onTracksUpdate,
   onEnded,
   onFatalError,
-  onOpenExternalPlayer,
+  onRequestUniversalCodec,
   onLaunchNativePlayer,
 }) => {
   const internalRef = useRef<HTMLVideoElement | null>(null);
@@ -111,6 +136,7 @@ export const HlsVideo: React.FC<HlsVideoProps> = ({
   const autoPlayRef = useRef(autoPlay);
   const startTimeSecRef = useRef(startTimeSec);
   const playbackRateRef = useRef(playbackRate);
+  const userSelectedAudioRef = useRef(false);
 
   onFatalErrorRef.current = onFatalError;
   onStatsUpdateRef.current = onStatsUpdate;
@@ -123,6 +149,8 @@ export const HlsVideo: React.FC<HlsVideoProps> = ({
   const ref = externalRef || internalRef;
   const [fallbackMode, setFallbackMode] = useState(false);
   const [codecWarning, setCodecWarning] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const [loadingHint, setLoadingHint] = useState<string | null>(null);
 
   useEffect(() => {
     const video = ref.current;
@@ -138,8 +166,16 @@ export const HlsVideo: React.FC<HlsVideoProps> = ({
     let candidates: PlayableCandidate[] = [];
     let lastErrorReason = '';
     let lastErrorIsCodec = false;
+    userSelectedAudioRef.current = false;
 
     const isNative = Capacitor.isNativePlatform();
+
+    const maxBufferLen =
+      bufferProfile === 'fast_start'
+        ? 12
+        : bufferProfile === 'unstable'
+          ? 35
+          : 22;
 
     const clearTimers = () => {
       if (candidateStallTimer !== null) {
@@ -214,6 +250,7 @@ export const HlsVideo: React.FC<HlsVideoProps> = ({
       if (fatalReported || cancelled) return;
       fatalReported = true;
       destroyEngines();
+      setLoadingHint(null);
       setFallbackMode(true);
       setCodecWarning(isCodecIssue || lastErrorIsCodec || isLikelyUnsupportedCodecUrl(src));
       reportStats('fallback');
@@ -239,6 +276,13 @@ export const HlsVideo: React.FC<HlsVideoProps> = ({
 
       destroyEngines();
       activeProtocol = resolveProtocolLabel(candidate, isNative);
+      setLoadingHint(
+        candidate.engineHint === 'transcode'
+          ? candidate.transcodeMode === 'audio'
+            ? 'Activando Motor Universal (Audio AAC)...'
+            : 'Activando Motor Universal (H.264 + AAC)...'
+          : null
+      );
       reportStats('loading');
 
       // Reset <video> source cleanly between candidates
@@ -252,14 +296,20 @@ export const HlsVideo: React.FC<HlsVideoProps> = ({
       // Guard against silent stalls when a fallback candidate exists
       const hasMoreCandidates = activeCandidateIdx + 1 < candidates.length;
       if (hasMoreCandidates) {
+        const timeoutMs =
+          candidate.engineHint === 'transcode'
+            ? 14_000
+            : candidate.engineHint === 'mpegts'
+              ? 7_500
+              : 9_000;
         candidateStallTimer = window.setTimeout(() => {
           if (!cancelled && !fatalReported && video.readyState === 0) {
             advanceOrFail('Tiempo de espera agotado al conectar con el stream.', false);
           }
-        }, candidate.engineHint === 'mpegts' ? 7_500 : 9_000);
+        }, timeoutMs);
       }
 
-      // 1) MPEG-TS via mpegts.js (`isLive: true`, `enableStashBuffer: false`)
+      // 1) MPEG-TS via mpegts.js (live jitter-tolerant stash buffer + latency chasing)
       if (candidate.engineHint === 'mpegts') {
         if (!mpegts.isSupported()) {
           advanceOrFail('El navegador no soporta MediaSource para MPEG-TS.', true);
@@ -274,9 +324,14 @@ export const HlsVideo: React.FC<HlsVideoProps> = ({
             },
             {
               enableWorker: false,
-              enableStashBuffer: false,
+              enableStashBuffer: true,
+              stashInitialSize: bufferProfile === 'fast_start' ? 64 : 128,
               liveBufferLatencyChasing: true,
+              liveBufferLatencyMaxLatency: bufferProfile === 'unstable' ? 5.5 : 3.5,
+              liveBufferLatencyMinRemain: 0.8,
               autoCleanupSourceBuffer: true,
+              autoCleanupMaxBackwardDuration: 20,
+              autoCleanupMinBackwardDuration: 10,
             }
           );
           mpegtsInstanceRef.current = tsPlayer;
@@ -284,7 +339,7 @@ export const HlsVideo: React.FC<HlsVideoProps> = ({
           tsPlayer.load();
           tsPlayer.on(mpegts.Events.ERROR, (errType: string, errDetail: string) => {
             if (cancelled) return;
-            const isCodec = /codec|media/i.test(`${errType} ${errDetail}`);
+            const isCodec = /codec|media|demux|parse/i.test(`${errType} ${errDetail}`);
             advanceOrFail(`Error MPEG-TS: ${errDetail || errType}`, isCodec);
           });
           tryAutoPlay();
@@ -294,7 +349,7 @@ export const HlsVideo: React.FC<HlsVideoProps> = ({
         return;
       }
 
-      // 2) HLS via hls.js (with auto network/media recovery before advancing)
+      // 2) HLS via hls.js (with Spanish audio auto-preference + network/media/codec recovery)
       if (candidate.engineHint === 'hls') {
         if (!Hls.isSupported()) {
           advanceOrFail('El navegador no soporta hls.js.', false);
@@ -302,14 +357,15 @@ export const HlsVideo: React.FC<HlsVideoProps> = ({
         }
 
         let retriedNetwork = false;
-        let retriedMedia = false;
+        let mediaRecoverCount = 0;
 
         const useCapacitorLoader = isNative && !candidate.isAndroidRelay;
         const hls = new Hls({
           enableWorker: !useCapacitorLoader,
-          lowLatencyMode: true,
-          maxBufferLength: 20,
+          lowLatencyMode: bufferProfile !== 'unstable',
+          maxBufferLength: maxBufferLen,
           backBufferLength: 15,
+          liveSyncDurationCount: bufferProfile === 'unstable' ? 4 : 3,
           ...(useCapacitorLoader ? { loader: CapacitorHlsLoader } : {}),
         });
         hlsInstanceRef.current = hls;
@@ -317,7 +373,7 @@ export const HlsVideo: React.FC<HlsVideoProps> = ({
         hls.attachMedia(video);
 
         const emitHlsTracks = () => {
-          if (cancelled || !onTracksUpdateRef.current) return;
+          if (cancelled) return;
           const aTracks: MediaTrackOption[] = (hls.audioTracks || []).map((t, idx) => ({
             id: typeof t.id === 'number' ? t.id : idx,
             label: t.name || t.lang || `Audio ${idx + 1}`,
@@ -328,7 +384,17 @@ export const HlsVideo: React.FC<HlsVideoProps> = ({
             label: t.name || t.lang || `Subtítulo ${idx + 1}`,
             lang: t.lang,
           }));
-          onTracksUpdateRef.current(aTracks, sTracks);
+          if (!userSelectedAudioRef.current && aTracks.length > 1) {
+            const preferredEsId = pickPreferredSpanishAudioTrackId(aTracks);
+            if (preferredEsId !== null && hls.audioTrack !== preferredEsId) {
+              try {
+                hls.audioTrack = preferredEsId;
+              } catch {
+                // ignore unsupported track switch
+              }
+            }
+          }
+          onTracksUpdateRef.current?.(aTracks, sTracks);
         };
 
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
@@ -354,8 +420,11 @@ export const HlsVideo: React.FC<HlsVideoProps> = ({
             return;
           }
 
-          if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !retriedMedia) {
-            retriedMedia = true;
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoverCount < 2) {
+            mediaRecoverCount += 1;
+            if (mediaRecoverCount === 2) {
+              hls.swapAudioCodec();
+            }
             hls.recoverMediaError();
             return;
           }
@@ -371,7 +440,7 @@ export const HlsVideo: React.FC<HlsVideoProps> = ({
         return;
       }
 
-      // 3) Native <video src> (Android WebView native HLS/MP4, Safari HLS, progressive MP4/WebM)
+      // 3) Universal FFmpeg Transcode (Fragmented MP4 H.264+AAC) OR Native <video src>
       video.src = candidate.url;
       video.load();
       tryAutoPlay();
@@ -380,6 +449,7 @@ export const HlsVideo: React.FC<HlsVideoProps> = ({
     const handleLoadedMetadata = () => {
       if (cancelled) return;
       clearTimers();
+      setLoadingHint(null);
       const desiredStart = startTimeSecRef.current;
       if (
         !appliedStart &&
@@ -398,12 +468,13 @@ export const HlsVideo: React.FC<HlsVideoProps> = ({
     const handlePlaying = () => {
       if (cancelled) return;
       clearTimers();
+      setLoadingHint(null);
       reportStats('playing');
     };
 
     const handleVideoError = () => {
       if (cancelled) return;
-      // Ignore native <video> error events while hls.js or mpegts.js owns MediaSource (they emit their own errors)
+      // Ignore native <video> error events while hls.js or mpegts.js owns MediaSource
       if (hlsInstanceRef.current || mpegtsInstanceRef.current) {
         return;
       }
@@ -412,7 +483,7 @@ export const HlsVideo: React.FC<HlsVideoProps> = ({
         code === MediaError.MEDIA_ERR_DECODE || code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED;
       advanceOrFail(
         isCodec
-          ? 'Códec o contenedor no soportado por el navegador/WebView.'
+          ? 'Códec o contenedor no soportado en modo directo; cambiando a Motor Universal.'
           : 'No se pudo conectar con la señal de vídeo.',
         isCodec
       );
@@ -450,6 +521,7 @@ export const HlsVideo: React.FC<HlsVideoProps> = ({
         viteProxyActive,
         androidRelay: isNative ? getAndroidRelayConfig() : null,
         formatHint: format,
+        codecMode,
       });
 
       if (candidates.length === 0) {
@@ -480,7 +552,7 @@ export const HlsVideo: React.FC<HlsVideoProps> = ({
       video.removeAttribute('src');
       video.load();
     };
-  }, [src, format, ref]);
+  }, [src, format, codecMode, bufferProfile, retryNonce, ref]);
 
   useEffect(() => {
     if (ref.current) {
@@ -497,6 +569,7 @@ export const HlsVideo: React.FC<HlsVideoProps> = ({
   useEffect(() => {
     const hls = hlsInstanceRef.current;
     if (hls && typeof selectedAudioTrackId === 'number' && selectedAudioTrackId >= 0) {
+      userSelectedAudioRef.current = true;
       try {
         hls.audioTrack = selectedAudioTrackId;
       } catch {
@@ -536,46 +609,62 @@ export const HlsVideo: React.FC<HlsVideoProps> = ({
         onEnded={onEnded}
         className={`w-full h-full ${objectClass}`}
       />
+
+      {loadingHint && !fallbackMode && (
+        <div className="pointer-events-none absolute bottom-3 left-3 z-10 px-2.5 py-1 rounded-md bg-black/80 border border-white/15 text-[11px] font-mono text-sky-300">
+          {loadingHint}
+        </div>
+      )}
+
       {fallbackMode && (
         <div
           onClick={(e) => e.stopPropagation()}
           data-testid="video-fallback-overlay"
-          className="absolute inset-0 bg-gradient-to-br from-[#0B1120] via-[#060910] to-[#0B1324] flex flex-col items-center justify-center text-center p-6 z-10"
+          className="absolute inset-0 bg-[#070A10]/95 flex flex-col items-center justify-center text-center p-5 z-10"
         >
-          <div className="text-xs font-mono text-[#0099FF] mb-1.5">
-            {codecWarning ? 'Códec avanzado (HEVC / MKV / AC3 / EAC3 / DTS)' : 'Señal en reconexión'}
+          <div className="text-[11px] font-mono text-amber-400 uppercase tracking-wider mb-1">
+            {codecWarning ? 'Motor de códecs · Reintento en la app' : 'Señal IPTV temporalmente inaccesible'}
           </div>
           <div className="text-sm font-semibold text-white max-w-md">
             {codecWarning
-              ? 'Este stream utiliza un códec de vídeo o audio que requiere el motor universal.'
-              : 'No se pudo conectar directamente desde el visor rápido.'}
+              ? 'Este canal emite con códec avanzado (HEVC / AC3 / E-AC3 / DTS / MPEG-2).'
+              : 'El servidor IPTV no respondió a tiempo o ha rechazado la conexión.'}
           </div>
           <p className="text-xs text-slate-400 mt-1.5 max-w-md">
-            {onLaunchNativePlayer
-              ? 'Ábrelo con el Reproductor Universal integrado (reproduce cualquier códec de audio y vídeo).'
-              : 'Ábrelo en VLC, MX Player o Nova Video Player para reproducirlo sin pérdida de audio ni vídeo.'}
+            Reprodúcelo directamente dentro de OmniStream activando el Motor Universal de códecs o reintentando la señal.
           </p>
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              data-focusable="true"
+              onClick={() => {
+                setFallbackMode(false);
+                setRetryNonce((n) => n + 1);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-400 text-[#08090C] hover:bg-amber-300 text-xs font-bold transition-colors cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Reintentar aquí</span>
+            </button>
+            {onRequestUniversalCodec && codecMode !== 'universal' && (
+              <button
+                type="button"
+                data-focusable="true"
+                onClick={onRequestUniversalCodec}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-sky-500/20 text-sky-200 hover:bg-sky-500/30 border border-sky-400/40 text-xs font-semibold transition-colors cursor-pointer"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>Forzar Motor Universal (H.264 + AAC)</span>
+              </button>
+            )}
             {onLaunchNativePlayer && (
               <button
                 type="button"
                 data-focusable="true"
                 onClick={onLaunchNativePlayer}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#0099FF] text-[#060910] hover:bg-[#38BDF8] text-xs font-bold transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/10 text-white hover:bg-white/20 border border-white/15 text-xs font-semibold transition-colors cursor-pointer"
               >
-                <span>Abrir en Reproductor Universal</span>
-              </button>
-            )}
-            {onOpenExternalPlayer && (
-              <button
-                type="button"
-                data-focusable="true"
-                data-testid="fallback-external-player-btn"
-                onClick={onOpenExternalPlayer}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 text-white hover:bg-white/20 border border-white/15 text-xs font-semibold transition-colors cursor-pointer"
-              >
-                <ExternalLink className="w-4 h-4" />
-                <span>Reproductor externo (VLC / MX)</span>
+                <span>Motor LibVLC Integrado</span>
               </button>
             )}
           </div>

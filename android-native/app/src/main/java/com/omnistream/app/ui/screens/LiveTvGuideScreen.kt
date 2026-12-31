@@ -60,19 +60,19 @@ fun LiveTvGuideScreen(
             .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Sub-navigation: Ahora | Guía TV
+        // Plex Live TV sub-navigation: Guía TV | Ahora
         Row(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            listOf("now" to "Ahora", "guide" to "Guía TV").forEach { (id, label) ->
+            listOf("guide" to "Guía TV", "now" to "Ahora").forEach { (id, label) ->
                 val selected = activeTab == id
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(999.dp))
                         .background(if (selected) OmniLiveAmber else OmniSurface)
                         .clickable { activeTab = id }
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .padding(horizontal = 18.dp, vertical = 8.dp),
                 ) {
                     Text(
                         text = label,

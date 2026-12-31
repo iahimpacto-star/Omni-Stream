@@ -42,13 +42,14 @@ import coil.compose.AsyncImage
 import com.omnistream.app.domain.model.UnifiedMediaItem
 import com.omnistream.app.domain.playback.PlaybackDecisionEngine
 import com.omnistream.app.ui.theme.OmniBackground
-import com.omnistream.app.ui.theme.OmniSurface
+import com.omnistream.app.ui.theme.OmniFocusRing
+import com.omnistream.app.ui.theme.OmniSurfaceElevated
 import com.omnistream.app.ui.theme.OmniTextMuted
 
 /**
- * 100% independent Compose implementation inspired visually by Nuvio Modern Layout:
- * - Panoramic hero updates dynamically on focused item WITHOUT auto-playing video.
- * - Clean poster carousels without provider badge clutter.
+ * Original Compose implementation following NuvioTV Modern Layout specifications:
+ * - Panoramic hero with dual horizontal/vertical #0D0D0D scrims, updating on focus WITHOUT auto-playing video.
+ * - Clean 2:3 poster carousels (12dp radius, #242424 card fill, 2dp pure white focus border) without badge clutter.
  * - Single-click "Reproducir" guided by strict Plex -> IPTV -> Stremio Castilian engine.
  */
 @Composable
@@ -65,7 +66,7 @@ fun HomeScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(OmniBackground),
-        contentPadding = PaddingValues(bottom = 36.dp),
+        contentPadding = PaddingValues(bottom = 40.dp),
     ) {
         item {
             focusedItem?.let { hero ->
@@ -73,7 +74,7 @@ fun HomeScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(340.dp),
+                        .height(360.dp),
                 ) {
                     AsyncImage(
                         model = hero.backdropUrl ?: hero.posterUrl,
@@ -81,20 +82,30 @@ fun HomeScreen(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                     )
+                    // NuvioTV Modern vertical + left readability scrims in #0D0D0D
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
-                                    colors = listOf(Color.Transparent, OmniBackground.copy(alpha = 0.72f), OmniBackground),
+                                    colors = listOf(Color.Transparent, OmniBackground.copy(alpha = 0.65f), OmniBackground),
+                                )
+                            ),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(OmniBackground.copy(alpha = 0.92f), OmniBackground.copy(alpha = 0.35f), Color.Transparent),
                                 )
                             ),
                     )
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
-                            .padding(horizontal = 24.dp, vertical = 20.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                            .padding(horizontal = 32.dp, vertical = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         if (isSyncing) {
                             Text(
@@ -123,17 +134,17 @@ fun HomeScreen(
                                     containerColor = Color.White,
                                     contentColor = OmniBackground,
                                 ),
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(999.dp),
                             ) {
                                 Text("▶ Reproducir", fontWeight = FontWeight.Bold)
                             }
                             Button(
                                 onClick = { onSelectItem(hero) },
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = OmniSurface,
+                                    containerColor = OmniSurfaceElevated,
                                     contentColor = Color.White,
                                 ),
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(999.dp),
                             ) {
                                 Text("Detalles y fuentes")
                             }
@@ -145,17 +156,17 @@ fun HomeScreen(
 
         items(rows) { (rowTitle, items) ->
             if (items.isNotEmpty()) {
-                Column(modifier = Modifier.padding(top = 18.dp)) {
+                Column(modifier = Modifier.padding(top = 24.dp)) {
                     Text(
                         text = rowTitle,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 32.dp, vertical = 10.dp),
                     )
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = 24.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        contentPadding = PaddingValues(horizontal = 32.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         items(items, key = { it.canonicalKey }) { media ->
                             var isFocused by remember { mutableStateOf(false) }
@@ -176,10 +187,10 @@ fun HomeScreen(
                                         .fillMaxWidth()
                                         .aspectRatio(2f / 3f)
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(OmniSurface)
+                                        .background(OmniSurfaceElevated)
                                         .border(
                                             width = if (isFocused) 2.dp else 1.dp,
-                                            color = if (isFocused) Color.White else Color.White.copy(alpha = 0.08f),
+                                            color = if (isFocused) OmniFocusRing else Color.White.copy(alpha = 0.08f),
                                             shape = RoundedCornerShape(12.dp),
                                         ),
                                 )

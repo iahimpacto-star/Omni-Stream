@@ -1,72 +1,138 @@
 @import "tailwindcss";
 
 @theme {
-  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
-  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --font-display: "Inter", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-nuvio-bg: #0D0D0D;
+  --color-nuvio-elevated: #1A1A1A;
+  --color-nuvio-card: #242424;
+  --color-nuvio-panel: #141414;
+  --color-nuvio-focus-bg: #303030;
+  --color-nuvio-text: #FFFFFF;
+  --color-nuvio-text-secondary: #B3B3B3;
+  --color-nuvio-text-tertiary: #808080;
+  --color-nuvio-rating: #FFD700;
+  --color-plex-amber: #E5A00D;
+}
+
+:root {
+  --nuvio-bg: #0D0D0D;
+  --nuvio-elevated: #1A1A1A;
+  --nuvio-card: #242424;
+  --nuvio-panel: #141414;
+  --nuvio-focus-bg: #303030;
+  --nuvio-focus-ring: #FFFFFF;
+  --nuvio-text-primary: #FFFFFF;
+  --nuvio-text-secondary: #B3B3B3;
+  --nuvio-text-tertiary: #808080;
+  --nuvio-rating: #FFD700;
+  --nuvio-ease: cubic-bezier(0.2, 0, 0, 1);
+  --nuvio-duration-fast: 150ms;
+  --nuvio-duration-normal: 220ms;
 }
 
 @layer base {
   html {
-    background-color: #090B10;
-    color: #F1F5F9;
+    background-color: #0D0D0D;
+    color: #FFFFFF;
     font-family: var(--font-sans);
     color-scheme: dark;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   h1, h2, h3, h4, .font-display {
     font-family: var(--font-display);
   }
 
-  /* Clean Google TV / Apple TV+ focus ring for keyboard & TV remote navigation */
+  /* Exact NuvioTV White Theme focus ring (2px crisp white border + soft glow) */
   *:focus-visible {
-    outline: 2px solid #F8FAFC;
+    outline: 2px solid #FFFFFF;
     outline-offset: 2px;
   }
 }
 
 /* ============================================================================
-   Google TV (10-foot UI) overscan safe-area & high-contrast D-Pad focus
+   NuvioTV Modern 10-foot UI (1920x1080 & 3840x2160) focus & overscan rules
    ============================================================================ */
 html[data-platform="tv"] {
-  font-size: 17px;
+  font-size: 16px;
+}
+
+@media (min-width: 2560px) {
+  html[data-platform="tv"] {
+    font-size: 20px;
+  }
 }
 
 html[data-platform="tv"] .tv-overscan-root {
-  padding-left: 28px;
-  padding-right: 28px;
-  padding-bottom: 28px;
+  padding-right: 24px;
+  padding-bottom: 24px;
 }
 
 html[data-platform="tv"] *:focus,
 html[data-platform="tv"] *:focus-visible {
-  outline: 3px solid #38BDF8 !important;
-  outline-offset: 3px;
-  box-shadow: 0 0 0 6px rgba(56, 189, 248, 0.25);
-  transition: transform 140ms ease, box-shadow 140ms ease;
+  outline: 2px solid #FFFFFF !important;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px rgba(255, 255, 255, 0.16);
+  transition: transform 220ms cubic-bezier(0.2, 0, 0, 1),
+    box-shadow 220ms cubic-bezier(0.2, 0, 0, 1),
+    border-color 220ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 html[data-platform="tv"] button:focus,
 html[data-platform="tv"] [data-focusable="true"]:focus {
-  transform: scale(1.03);
+  transform: scale(1.04);
 }
 
-/* Zero hover dependency on Google TV: keep focus/overlay controls accessible */
+/* Plex Live TV amber focus override ONLY inside the Live TV section */
+[data-plex-live="true"] *:focus-visible,
+html[data-platform="tv"] [data-plex-live="true"] *:focus,
+html[data-platform="tv"] [data-plex-live="true"] *:focus-visible {
+  outline: 2px solid #F59E0B !important;
+  box-shadow: 0 0 0 5px rgba(245, 158, 11, 0.22);
+}
+
+/* Zero hover dependency on Android TV / Google TV */
 html[data-platform="tv"] .group:focus-within .group-hover\:opacity-100 {
   opacity: 1 !important;
 }
 
 /* ============================================================================
-   Mobile tactile safe-area padding for bottom bar & notches
+   NuvioMobile safe-area clearance for Floating Glass Capsule Bottom Bar
    ============================================================================ */
 html[data-platform="mobile"] .mobile-safe-root {
-  padding-bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
+  padding-bottom: calc(5.75rem + env(safe-area-inset-bottom, 0px));
+}
+
+/* Nuvio subtle skeleton shimmer */
+@keyframes nuvio-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.nuvio-shimmer {
+  background: linear-gradient(
+    90deg,
+    #1A1A1A 25%,
+    #262626 50%,
+    #1A1A1A 75%
+  );
+  background-size: 200% 100%;
+  animation: nuvio-shimmer 1.6s ease-in-out infinite;
 }
 
 /* Smooth discrete custom scrollbars */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;

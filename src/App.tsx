@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
+import { AndroidApkModal } from './components/AndroidApkModal';
 import { DetailModal } from './components/DetailModal';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { HomeView } from './components/HomeView';
@@ -93,7 +94,8 @@ const OmniStreamShell: React.FC = () => {
     secondsLeft: number;
   } | null>(null);
 
-  const [showAppShell, setShowAppShell] = useState<boolean>(true);
+  const [showAppShell, setShowAppShell] = useState<boolean>(() => shouldOpenWebAppDirectly());
+  const [apkDownloadModalOpen, setApkDownloadModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<NavTab>(() => {
     const start = state.settings.startScreen || 'home';
     if (start === 'movies' || start === 'series' || start === 'live') return start;
@@ -397,14 +399,35 @@ const OmniStreamShell: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [state.tvReminders, removeTvReminder]);
 
+  const enterWebApp = () => {
+    setShowAppShell(true);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('app', '1');
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      // ignore history errors
+    }
+  };
+
+  const openWebPortal = () => {
+    setShowAppShell(false);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('app');
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      // ignore history errors
+    }
+  };
+
   if (!showAppShell && !Capacitor.isNativePlatform()) {
-    return <LandingPage onEnterWebPreview={() => setShowAppShell(true)} />;
+    return <LandingPage onEnterWebPreview={enterWebApp} />;
   }
 
   // Offline-first: never block normal app usage behind a cloud AuthGateScreen
   void authLoading;
   void localPreviewActive;
-  void shouldOpenWebAppDirectly;
 
   const handlePlayChannel = (channel: LiveChannel) => {
     recordChannelWatch(channel.id);
@@ -461,16 +484,16 @@ const OmniStreamShell: React.FC = () => {
 
   return (
     <div
-      className={`min-h-screen bg-[#07080B] text-slate-100 relative overflow-x-hidden ${
+      className={`min-h-screen bg-[#0D0D0D] text-white relative overflow-x-hidden ${
         isTv ? 'tv-overscan-root' : ''
       } ${isMobile ? 'mobile-safe-root' : ''}`}
     >
-      {/* Subtle Ambient Glow */}
+      {/* Nuvio Subtle Dynamic Artwork Atmospheric Wash */}
       <div
         aria-hidden="true"
-        className="pointer-events-none fixed inset-x-0 top-0 h-[520px] z-0 transition-all duration-700"
+        className="pointer-events-none fixed inset-x-0 top-0 h-[480px] z-0 transition-all duration-700"
         style={{
-          background: `radial-gradient(ellipse 70% 50% at 50% -12%, ${ambientColor}24 0%, ${ambientColor}08 42%, transparent 76%)`,
+          background: `radial-gradient(ellipse 65% 46% at 50% -14%, ${ambientColor}18 0%, ${ambientColor}05 42%, transparent 76%)`,
         }}
       />
 
@@ -482,6 +505,8 @@ const OmniStreamShell: React.FC = () => {
         onOpenSearch={() => setSearchOpen(true)}
         onOpenSources={() => openSourcesModal('settings')}
         onOpenTvLink={user ? () => setTvLinkOpen(true) : undefined}
+        onOpenDownloadApp={!Capacitor.isNativePlatform() ? () => setApkDownloadModalOpen(true) : undefined}
+        onOpenWebPortal={!Capacitor.isNativePlatform() ? openWebPortal : undefined}
         onRequestPinUnlock={requestPinProtectedAction}
         scrolled={scrolled}
       />
@@ -635,31 +660,31 @@ const OmniStreamShell: React.FC = () => {
           role="dialog"
           aria-modal="true"
           aria-label="Siguiente episodio"
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4"
         >
-          <div className="w-full max-w-md rounded-2xl bg-[#0D121D] border border-white/15 shadow-2xl overflow-hidden">
-            <div className="p-5 space-y-3">
+          <div className="w-full max-w-md rounded-[20px] bg-[#161616] border border-white/[0.12] shadow-2xl overflow-hidden">
+            <div className="p-6 space-y-3.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="px-2.5 py-0.5 rounded-md bg-white text-[#090B10] font-mono text-[11px] font-extrabold uppercase">
+                <span className="px-2.5 py-0.5 rounded-full bg-white text-[#0D0D0D] text-[11px] font-bold uppercase tracking-wide">
                   {nativeUpNext.isNewSeason
                     ? `Nueva Temporada · T${nativeUpNext.nextEpisode.seasonNumber} E${nativeUpNext.nextEpisode.episodeNumber}`
                     : `Siguiente episodio · T${nativeUpNext.nextEpisode.seasonNumber} E${nativeUpNext.nextEpisode.episodeNumber}`}
                 </span>
-                <span className="font-mono text-xs text-sky-300 tabular-nums">
+                <span className="font-mono text-xs text-white tabular-nums">
                   {nativeUpNext.secondsLeft} s
                 </span>
               </div>
               <div>
-                <h3 className="font-display text-lg font-bold text-white">
+                <h3 className="text-lg font-bold text-white tracking-tight">
                   {nativeUpNext.item.title}
                 </h3>
-                <p className="text-sm text-slate-300 mt-0.5">
+                <p className="text-sm text-[#B3B3B3] mt-0.5">
                   {nativeUpNext.nextEpisode.title}
                 </p>
               </div>
-              <div className="h-1.5 rounded-full bg-white/15 overflow-hidden">
+              <div className="h-1 rounded-full bg-white/15 overflow-hidden">
                 <div
-                  className="h-full bg-sky-400 transition-all duration-1000 ease-linear"
+                  className="h-full bg-white transition-all duration-1000 ease-linear"
                   style={{ width: `${Math.max(0, Math.min(100, ((5 - nativeUpNext.secondsLeft) / 5) * 100))}%` }}
                 />
               </div>
@@ -671,7 +696,7 @@ const OmniStreamShell: React.FC = () => {
                     setNativeUpNext(null);
                     handlePlayMedia(item, nextEpisode.sources?.[0], nextEpisode);
                   }}
-                  className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white hover:bg-slate-200 text-[#090B10] text-sm font-bold cursor-pointer"
+                  className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[12px] bg-white hover:bg-white/90 text-[#0D0D0D] text-sm font-semibold cursor-pointer"
                 >
                   <Play className="w-4 h-4 fill-current" />
                   <span>Reproducir ahora</span>
@@ -679,7 +704,7 @@ const OmniStreamShell: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setNativeUpNext(null)}
-                  className="min-h-[44px] px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 text-sm font-semibold cursor-pointer"
+                  className="min-h-[44px] px-4 py-2.5 rounded-[12px] bg-[#242424] hover:bg-[#303030] text-[#B3B3B3] hover:text-white text-sm font-medium cursor-pointer"
                 >
                   Cancelar
                 </button>
@@ -693,20 +718,20 @@ const OmniStreamShell: React.FC = () => {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-20 sm:bottom-6 right-4 sm:right-6 z-50 w-[min(92vw,360px)] rounded-2xl bg-[#0D121D]/95 border border-sky-400/35 shadow-2xl backdrop-blur-xl p-4"
+          className="fixed bottom-24 sm:bottom-6 right-4 sm:right-6 z-50 w-[min(92vw,360px)] rounded-[20px] bg-[#161616]/96 border border-[#E5A00D]/35 shadow-2xl backdrop-blur-xl p-4"
         >
           <div className="flex items-start gap-3">
-            <div className="w-9 h-9 rounded-xl bg-sky-500/20 border border-sky-400/30 flex items-center justify-center text-sky-300 shrink-0">
+            <div className="w-9 h-9 rounded-full bg-[#E5A00D]/15 border border-[#E5A00D]/35 flex items-center justify-center text-[#F59E0B] shrink-0">
               <Bell className="w-4 h-4" />
             </div>
             <div className="min-w-0 flex-1">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-sky-300">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#F59E0B]">
                 Recordatorio TV · {triggeredReminder.channelName}
               </p>
-              <p className="text-sm font-bold text-white truncate mt-0.5">
+              <p className="text-sm font-semibold text-white truncate mt-0.5">
                 {triggeredReminder.programTitle}
               </p>
-              <p className="text-[11px] text-slate-400 mt-0.5">
+              <p className="text-[11px] text-[#B3B3B3] mt-0.5">
                 {playbackSession?.mode === 'vod'
                   ? 'Aviso discreto — tu reproducción actual no se interrumpirá.'
                   : triggeredReminder.leadMinutes > 0
@@ -723,7 +748,7 @@ const OmniStreamShell: React.FC = () => {
                     if (ch) handlePlayChannel(ch);
                     else handleSelectTab('live');
                   }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white text-[#090B10] hover:bg-slate-200 text-xs font-bold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] bg-white text-[#0D0D0D] hover:bg-white/90 text-xs font-semibold cursor-pointer"
                 >
                   <Tv className="w-3.5 h-3.5" />
                   <span>Ir al canal</span>
@@ -734,7 +759,7 @@ const OmniStreamShell: React.FC = () => {
                     removeTvReminder(triggeredReminder.id);
                     setTriggeredReminder(null);
                   }}
-                  className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 text-xs font-semibold cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-[10px] bg-[#242424] hover:bg-[#303030] text-[#B3B3B3] hover:text-white text-xs font-medium cursor-pointer"
                 >
                   Descartar
                 </button>
@@ -744,12 +769,16 @@ const OmniStreamShell: React.FC = () => {
               type="button"
               onClick={() => setTriggeredReminder(null)}
               aria-label="Cerrar recordatorio"
-              className="text-slate-400 hover:text-white p-1 cursor-pointer"
+              className="text-[#808080] hover:text-white p-1 cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
         </div>
+      )}
+
+      {apkDownloadModalOpen && (
+        <AndroidApkModal onClose={() => setApkDownloadModalOpen(false)} />
       )}
 
       {pinGate && (

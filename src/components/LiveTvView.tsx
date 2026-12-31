@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Bell,
   BellOff,
   Calendar,
@@ -8,9 +9,12 @@ import {
   ChevronRight,
   Clock,
   Film,
+  Folder,
   History,
   Info,
+  LayoutGrid,
   Link2,
+  Maximize2,
   Play,
   Plus,
   Radio,
@@ -29,6 +33,7 @@ import { findVodMatchForEpgProgram } from '../services/epgVodBridge';
 import type { Episode, EpgProgram, LiveChannel, MediaItem, StreamSource } from '../types/media';
 import type { ResolvedChannel } from '../utils/mediaParsers';
 import { ChannelManagerModal } from './ChannelManagerModal';
+import { InlineLiveVideoPlayer } from './InlineLiveVideoPlayer';
 import { ChannelLogo } from './MediaArtwork';
 
 interface LiveTvViewProps {
@@ -43,8 +48,9 @@ interface LiveTvViewProps {
   onRequestPinUnlock?: (action: () => void, reason?: string) => void;
 }
 
-type LiveViewTab = 'now' | 'guide';
+type LiveViewTab = 'tivimate' | 'guide' | 'now';
 
+const CHANNELS_PAGE_SIZE = 60;
 const GUIDE_CHANNELS_PAGE = 40;
 const SLOT_MINUTES = 30;
 const SLOT_WIDTH_PX = 210;
@@ -72,6 +78,17 @@ function getCurrentAndNext(
   return { current, next };
 }
 
+function getUpcomingPrograms(epgList: EpgProgram[] | undefined, nowMs: number, limit = 5): EpgProgram[] {
+  if (!epgList || epgList.length === 0) return [];
+  const upcoming: EpgProgram[] = [];
+  for (let i = 0; i < epgList.length && upcoming.length < limit; i++) {
+    if (epgList[i].startTime > nowMs) {
+      upcoming.push(epgList[i]);
+    }
+  }
+  return upcoming;
+}
+
 function classifySpanishTvBucket(group: string, channelName: string): string {
   const s = `${group} ${channelName}`.toLowerCase();
   if (/deport|futbol|fútbol|dazn|laliga|champions|eurosport|golf|motor|f1|nba|tenis/i.test(s)) return 'Deportes';
@@ -89,7 +106,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   onOpenFullscreen,
   onSelectMedia,
   onPlayMedia,
-  initialMode = 'guide',
+  initialMode = 'epg',
   initialChannelId,
   initialSourceId,
   onOpenAddPlaylist,
@@ -104,6 +121,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
     allGroups,
     epgByChannel,
     previousChannel,
+    recordChannelWatch,
     toggleFavoriteChannel,
     toggleWatchlist,
     setManualEpgBinding,
@@ -113,375 +131,636 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   } = useMediaStore();
   const { isTv } = usePlatform();
 
+  // Default to Plex Live TV horizontal EPG Guide with top program hero (preserving TiviMate 3-column menu under "Canales")
   const [activeView, setActiveView] = useState<LiveViewTab>(initialMode === 'now' ? 'now' : 'guide');
-  const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
-  const [favoritesOnly, setFavoritesOnly] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [dayOffset, setDayOffset] = useState<0 | 1>(0);
-  const [hourScrollOffset, setHourScrollOffset] = useState(0);
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  const [visibleCount, setVisibleCount] = useState(GUIDE_CHANNELS_PAGE);
+  const [selectedSourceId, setSelectedSourceId] = useState<string>(initialSourceId || 'ALL');
+  const [selectedGroup, setSelectedGroup] = useState<string>('ALL');
+  const [groupSearch, setGroupSearch] = useState('');
+  const [channelSearch, setChannelSearch] = useState('');
+  const [onlyWithEpg, setOnlyWithEpg] = useState(false);
+
+  // Mobile drill-down step: Nivel 1 (Grupos) -> Nivel 2 (Canales del grupo)
+  const [mobileStep, setMobileStep] = useState<'groups' | 'channels'>('groups');
+  // Keyboard/D-pad active pane in desktop/TV TiviMate layout
+  const [activePane, setActivePane] = useState<'groups' | 'channels'>('groups');
+
+  // Strict separation: focusedChannelId updates EPG metadata ONLY (never opens stream).
+  // playingChannelId opens the embedded in-app video player ONLY on explicit user click/Enter.
+  const [focusedChannelId, setFocusedChannelId] = useState<string>(initialChannelId || '');
+  const [playingChannelId, setPlayingChannelId] = useState<string | null>(null);
+  const [focusedProgram, setFocusedProgram] = useState<EpgProgram | null>(null);
+
+  const [visibleCount, setVisibleCount] = useState<number>(CHANNELS_PAGE_SIZE);
+  const [guideVisibleCount, setGuideVisibleCount] = useState<number>(GUIDE_CHANNELS_PAGE);
   const [managerOpen, setManagerOpen] = useState(false);
   const [remindersOpen, setRemindersOpen] = useState(false);
   const [epgModalChannel, setEpgModalChannel] = useState<ResolvedChannel | null>(null);
   const [epgSearchText, setEpgSearchText] = useState('');
+  const [selectedVersionByChannel, setSelectedVersionByChannel] = useState<Record<string, string>>({});
   const [dialBuffer, setDialBuffer] = useState('');
-
-  // Focused channel & program for the Plex Live TV top hero — NEVER opens video connection!
-  const [focusedChannelId, setFocusedChannelId] = useState<string | null>(initialChannelId || null);
-  const [focusedProgram, setFocusedProgram] = useState<EpgProgram | null>(null);
-  const [reminderLeadMin, setReminderLeadMin] = useState<0 | 5 | 10 | 15>(5);
-  const [selectedVersionByChannel, setSelectedVersionByChannel] = useState<Record<string, string>>(
-    () => state.preferredChannelVersion || {}
-  );
+  const [adultUnlocked, setAdultUnlocked] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [guideOffsetMinutes, setGuideOffsetMinutes] = useState(0);
+  const [selectedDayOffset, setSelectedDayOffset] = useState(0);
 
   const dialTimerRef = useRef<number | null>(null);
+  const channelListRef = useRef<HTMLDivElement | null>(null);
 
+  // Sync live clock every 30s (Madrid timezone)
   useEffect(() => {
-    const t = window.setInterval(() => setNowMs(Date.now()), 30_000);
-    return () => window.clearInterval(t);
+    const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(id);
   }, []);
 
-  const primaryFavList = state.favoriteChannelLists[0];
-  const favIdSet = useMemo(() => new Set(primaryFavList?.channelIds || []), [primaryFavList]);
-
-  // Filtered channels based on category, source, favorites & search
-  const filteredChannels = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return liveChannels.filter((ch) => {
-      if (initialSourceId && ch.sourceId !== initialSourceId) return false;
-      if (favoritesOnly && !favIdSet.has(ch.id)) return false;
-      if (selectedCategory !== 'ALL') {
-        const bucket = classifySpanishTvBucket(ch.effectiveGroup, ch.effectiveName);
-        if (ch.effectiveGroup !== selectedCategory && bucket !== selectedCategory) return false;
-      }
-      if (q) {
-        const hay = `${ch.effectiveNumber} ${ch.effectiveName} ${ch.effectiveGroup}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-  }, [liveChannels, initialSourceId, favoritesOnly, favIdSet, selectedCategory, searchQuery]);
-
-  // Numeric dial jump (TiviMate / TV remote numeric keys 0-9)
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      if (/^[0-9]$/.test(e.key)) {
-        setDialBuffer((prev) => {
-          const next = (prev + e.key).slice(0, 4);
-          if (dialTimerRef.current) window.clearTimeout(dialTimerRef.current);
-          dialTimerRef.current = window.setTimeout(() => {
-            const num = parseInt(next, 10);
-            const match = liveChannels.find((c) => c.effectiveNumber === num);
-            if (match) {
-              setFocusedChannelId(match.id);
-              onOpenFullscreen(match);
-            }
-            setDialBuffer('');
-          }, 950);
-          return next;
-        });
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [liveChannels, onOpenFullscreen]);
+    if (initialMode === 'now') setActiveView('now');
+    else setActiveView('guide');
+  }, [initialMode]);
 
-  const focusedChannel = useMemo(() => {
-    if (focusedChannelId) {
-      const found = filteredChannels.find((c) => c.id === focusedChannelId) || liveChannels.find((c) => c.id === focusedChannelId);
-      if (found) return found;
+  useEffect(() => {
+    if (initialSourceId) {
+      setSelectedSourceId(initialSourceId);
+      setSelectedGroup('ALL');
     }
-    return filteredChannels[0] || liveChannels[0];
-  }, [focusedChannelId, filteredChannels, liveChannels]);
+  }, [initialSourceId]);
 
-  const getEpgListForChannel = (ch: ResolvedChannel | undefined): EpgProgram[] => {
-    if (!ch) return [];
-    const manualBound = state.epgManualBindings?.[ch.id];
-    if (manualBound && epgByChannel.has(manualBound)) return epgByChannel.get(manualBound)!;
-    if (ch.epgId && epgByChannel.has(ch.epgId)) return epgByChannel.get(ch.epgId)!;
-    return epgByChannel.get(ch.id) || [];
-  };
+  useEffect(() => {
+    if (initialChannelId) {
+      setFocusedChannelId(initialChannelId);
+    }
+  }, [initialChannelId]);
 
-  const focusedChannelEpg = useMemo(() => getEpgListForChannel(focusedChannel), [focusedChannel, epgByChannel, state.epgManualBindings]);
-  const { current: focusedNowProgram, next: focusedNextProgram } = useMemo(
-    () => getCurrentAndNext(focusedChannelEpg, nowMs),
-    [focusedChannelEpg, nowMs]
+  const iptvSources = useMemo(
+    () => state.sources.filter((s) => s.type === 'iptv' && s.enabled),
+    [state.sources]
   );
 
-  const heroProgram = focusedProgram || focusedNowProgram;
-  const heroProgressPct = useMemo(() => {
-    if (!heroProgram) return 0;
-    const total = heroProgram.endTime - heroProgram.startTime;
-    if (total <= 0) return 0;
-    return Math.min(100, Math.max(0, Math.round(((nowMs - heroProgram.startTime) / total) * 100)));
-  }, [heroProgram, nowMs]);
+  const activeFavList = state.favoriteChannelLists[0];
+  const favChannelSet = useMemo(
+    () => new Set(activeFavList?.channelIds || []),
+    [activeFavList]
+  );
 
-  const heroRemainingMin = useMemo(() => {
-    if (!heroProgram) return 0;
-    return Math.max(0, Math.ceil((heroProgram.endTime - nowMs) / 60_000));
-  }, [heroProgram, nowMs]);
+  const recentChannelIds = useMemo(() => {
+    const ids: string[] = [];
+    if (state.lastChannelId) ids.push(state.lastChannelId);
+    if (state.previousChannelId && state.previousChannelId !== state.lastChannelId) {
+      ids.push(state.previousChannelId);
+    }
+    return ids;
+  }, [state.lastChannelId, state.previousChannelId]);
 
-  const heroDurationMin = useMemo(() => {
-    if (!heroProgram) return 0;
-    return Math.max(1, Math.round((heroProgram.endTime - heroProgram.startTime) / 60_000));
-  }, [heroProgram]);
+  const recentChannelSet = useMemo(() => new Set(recentChannelIds), [recentChannelIds]);
 
-  // EPG ↔ VOD Bridge: safely detect if the live movie/series is also available in Plex/IPTV VOD/Stremio
-  const epgVodMatch = useMemo(() => {
-    if (!heroProgram) return null;
-    return findVodMatchForEpgProgram(heroProgram, allMedia, {
-      castilianIptvCategories: state.settings.castilianIptvCategories,
+  const getEpgListForChannel = useCallback(
+    (ch: ResolvedChannel): EpgProgram[] => {
+      const manualKey = state.epgManualBindings?.[ch.id];
+      if (manualKey) {
+        const bound = epgByChannel.get(manualKey);
+        if (bound?.length) return bound;
+      }
+      return (ch.epgId ? epgByChannel.get(ch.epgId) : undefined) || epgByChannel.get(ch.id) || [];
+    },
+    [epgByChannel, state.epgManualBindings]
+  );
+
+  // Filter channels by source and adult PIN protection
+  const baseChannels = useMemo(() => {
+    return liveChannels.filter((ch) => {
+      if (selectedSourceId !== 'ALL' && ch.sourceId !== selectedSourceId) return false;
+      if (ch.isAdult && !adultUnlocked) return false;
+      return true;
     });
-  }, [heroProgram, allMedia, state.settings.castilianIptvCategories]);
+  }, [liveChannels, selectedSourceId, adultUnlocked]);
 
-  const activeReminders = state.tvReminders || [];
-  const heroExistingReminder = useMemo(() => {
-    if (!heroProgram || !focusedChannel) return undefined;
-    return activeReminders.find(
-      (r) => r.channelId === focusedChannel.id && r.programId === heroProgram.id
-    );
-  }, [activeReminders, heroProgram, focusedChannel]);
+  // Build TiviMate Level-1 Group List with accurate counts
+  const groupCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    let favCount = 0;
+    let recentCount = 0;
+    for (const ch of baseChannels) {
+      const g = ch.effectiveGroup || 'General';
+      counts.set(g, (counts.get(g) || 0) + 1);
+      if (favChannelSet.has(ch.id)) favCount += 1;
+      if (recentChannelSet.has(ch.id)) recentCount += 1;
+    }
+    return { counts, favCount, recentCount, total: baseChannels.length };
+  }, [baseChannels, favChannelSet, recentChannelSet]);
 
-  // 30-minute aligned guide start timestamp
+  interface GroupRow {
+    id: string;
+    label: string;
+    count: number;
+    kind: 'system' | 'group';
+  }
+
+  const allGroupRows = useMemo<GroupRow[]>(() => {
+    const sys: GroupRow[] = [
+      { id: 'ALL', label: 'Todos los canales', count: groupCounts.total, kind: 'system' },
+      { id: 'FAV', label: 'Favoritos', count: groupCounts.favCount, kind: 'system' },
+      { id: 'RECENT', label: 'Recientes', count: groupCounts.recentCount, kind: 'system' },
+    ];
+
+    const availableGroupNames: string[] =
+      allGroups.length > 0
+        ? allGroups
+            .filter((g) => !g.hidden)
+            .map((g) => g.name)
+            .filter((name) => (groupCounts.counts.get(name) || 0) > 0)
+        : Array.from(groupCounts.counts.keys()).sort((a, b) => a.localeCompare(b, 'es'));
+
+    const q = groupSearch.trim().toLowerCase();
+    const groups: GroupRow[] = availableGroupNames
+      .filter((g) => !q || g.toLowerCase().includes(q))
+      .map((g) => ({
+        id: g,
+        label: g,
+        count: groupCounts.counts.get(g) || 0,
+        kind: 'group',
+      }));
+
+    if (q) {
+      return [
+        ...sys.filter((s) => s.label.toLowerCase().includes(q)),
+        ...groups,
+      ];
+    }
+    return [...sys, ...groups];
+  }, [allGroups, groupCounts, groupSearch]);
+
+  // Build TiviMate Level-2 Channel List for the currently selected group
+  const filteredChannels = useMemo(() => {
+    const q = channelSearch.trim().toLowerCase();
+    let list = baseChannels;
+
+    if (selectedGroup === 'FAV') {
+      list = list.filter((ch) => favChannelSet.has(ch.id));
+    } else if (selectedGroup === 'RECENT') {
+      const orderMap = new Map<string, number>();
+      recentChannelIds.forEach((id, idx) => orderMap.set(id, idx));
+      list = list
+        .filter((ch) => orderMap.has(ch.id))
+        .sort((a, b) => (orderMap.get(a.id) ?? 9999) - (orderMap.get(b.id) ?? 9999));
+    } else if (selectedGroup !== 'ALL') {
+      list = list.filter((ch) => ch.effectiveGroup === selectedGroup);
+    }
+
+    if (onlyWithEpg) {
+      list = list.filter((ch) => getEpgListForChannel(ch).length > 0);
+    }
+
+    if (q) {
+      list = list.filter((ch) => {
+        const { current } = getCurrentAndNext(getEpgListForChannel(ch), nowMs);
+        return (
+          ch.effectiveName.toLowerCase().includes(q) ||
+          String(ch.effectiveNumber).includes(q) ||
+          ch.effectiveGroup.toLowerCase().includes(q) ||
+          (current?.title.toLowerCase().includes(q) ?? false)
+        );
+      });
+    }
+
+    return list;
+  }, [
+    baseChannels,
+    selectedGroup,
+    favChannelSet,
+    recentChannelIds,
+    onlyWithEpg,
+    channelSearch,
+    getEpgListForChannel,
+    nowMs,
+  ]);
+
+  // Reset pagination whenever group or search changes
+  useEffect(() => {
+    setVisibleCount(CHANNELS_PAGE_SIZE);
+    setGuideVisibleCount(GUIDE_CHANNELS_PAGE);
+    if (channelListRef.current) {
+      channelListRef.current.scrollTop = 0;
+    }
+  }, [selectedGroup, selectedSourceId, channelSearch, onlyWithEpg]);
+
+  const visibleChannels = useMemo(
+    () => filteredChannels.slice(0, visibleCount),
+    [filteredChannels, visibleCount]
+  );
+
+  const guideChannels = useMemo(
+    () => filteredChannels.slice(0, guideVisibleCount),
+    [filteredChannels, guideVisibleCount]
+  );
+
+  const focusedChannel: ResolvedChannel | undefined = useMemo(() => {
+    if (focusedChannelId) {
+      const found =
+        filteredChannels.find((c) => c.id === focusedChannelId) ||
+        baseChannels.find((c) => c.id === focusedChannelId);
+      if (found) return found;
+    }
+    return filteredChannels[0] || baseChannels[0];
+  }, [focusedChannelId, filteredChannels, baseChannels]);
+
+  const playingChannel: ResolvedChannel | undefined = useMemo(() => {
+    if (!playingChannelId) return undefined;
+    return baseChannels.find((c) => c.id === playingChannelId);
+  }, [playingChannelId, baseChannels]);
+
+  const inspectChannel = focusedChannel || playingChannel;
+
+  const inspectEpgList = useMemo(
+    () => (inspectChannel ? getEpgListForChannel(inspectChannel) : []),
+    [inspectChannel, getEpgListForChannel]
+  );
+
+  const inspectEpg = useMemo(
+    () => getCurrentAndNext(inspectEpgList, nowMs),
+    [inspectEpgList, nowMs]
+  );
+
+  const upcomingForInspect = useMemo(
+    () => getUpcomingPrograms(inspectEpgList, nowMs, 4),
+    [inspectEpgList, nowMs]
+  );
+
+  const playingEpg = useMemo(
+    () => (playingChannel ? getCurrentAndNext(getEpgListForChannel(playingChannel), nowMs) : {}),
+    [playingChannel, getEpgListForChannel, nowMs]
+  );
+
+  const activeProgram = focusedProgram || inspectEpg.current;
+
+  // Match active EPG program against unified VOD catalog (Plex / IPTV / Stremio)
+  const vodBridgeMatch = useMemo(() => {
+    if (!activeProgram) return null;
+    return findVodMatchForEpgProgram(activeProgram, allMedia);
+  }, [activeProgram, allMedia]);
+
+  const resolveChannelVersion = useCallback(
+    (ch: ResolvedChannel): LiveChannel => {
+      const chosenId =
+        selectedVersionByChannel[ch.id] || state.preferredChannelVersion?.[ch.id];
+      const alt = chosenId ? ch.alternativeVersions?.find((v) => v.channelId === chosenId) : undefined;
+      if (!alt) return ch;
+      return {
+        ...ch,
+        streamUrl: alt.streamUrl,
+        format: alt.format,
+        quality: alt.quality,
+        codec: alt.codec,
+      };
+    },
+    [selectedVersionByChannel, state.preferredChannelVersion]
+  );
+
+  // Tune channel directly inside the embedded in-app player (1st click) or expand to fullscreen (2nd click)
+  const handleChannelClick = useCallback(
+    (ch: ResolvedChannel) => {
+      setFocusedChannelId(ch.id);
+      setFocusedProgram(null);
+      if (playingChannelId === ch.id) {
+        onOpenFullscreen(resolveChannelVersion(ch));
+        return;
+      }
+      recordChannelWatch(ch.id);
+      setPlayingChannelId(ch.id);
+    },
+    [playingChannelId, onOpenFullscreen, resolveChannelVersion, recordChannelWatch]
+  );
+
+  const handleTuneInline = useCallback(
+    (ch: ResolvedChannel) => {
+      setFocusedChannelId(ch.id);
+      setFocusedProgram(null);
+      recordChannelWatch(ch.id);
+      setPlayingChannelId(ch.id);
+    },
+    [recordChannelWatch]
+  );
+
+  const handleSelectGroup = useCallback((groupId: string) => {
+    setSelectedGroup(groupId);
+    setMobileStep('channels');
+    setActivePane('channels');
+  }, []);
+
+  // Keyboard & TV Remote D-Pad navigation + numeric dial jump (0-9)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (managerOpen || remindersOpen || epgModalChannel) return;
+
+      // Numeric dial direct jump (0-9)
+      if (/^[0-9]$/.test(e.key)) {
+        e.preventDefault();
+        const nextBuf = (dialBuffer + e.key).slice(-4);
+        setDialBuffer(nextBuf);
+        if (dialTimerRef.current) window.clearTimeout(dialTimerRef.current);
+        dialTimerRef.current = window.setTimeout(() => {
+          const num = Number(nextBuf);
+          const match = baseChannels.find((c) => c.effectiveNumber === num);
+          if (match) {
+            setSelectedGroup('ALL');
+            setFocusedChannelId(match.id);
+            recordChannelWatch(match.id);
+            setPlayingChannelId(match.id);
+          }
+          setDialBuffer('');
+        }, 950);
+        return;
+      }
+
+      if (activeView !== 'tivimate') return;
+
+      if (e.key === 'ArrowRight' && activePane === 'groups') {
+        e.preventDefault();
+        setActivePane('channels');
+      } else if (e.key === 'ArrowLeft' && activePane === 'channels') {
+        e.preventDefault();
+        setActivePane('groups');
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        const delta = e.key === 'ArrowDown' ? 1 : -1;
+        if (activePane === 'groups' && allGroupRows.length > 0) {
+          e.preventDefault();
+          const curIdx = Math.max(0, allGroupRows.findIndex((g) => g.id === selectedGroup));
+          const nextIdx = (curIdx + delta + allGroupRows.length) % allGroupRows.length;
+          setSelectedGroup(allGroupRows[nextIdx].id);
+        } else if (activePane === 'channels' && visibleChannels.length > 0) {
+          e.preventDefault();
+          const curIdx = Math.max(0, visibleChannels.findIndex((c) => c.id === focusedChannel?.id));
+          const nextIdx = Math.max(0, Math.min(visibleChannels.length - 1, curIdx + delta));
+          setFocusedChannelId(visibleChannels[nextIdx].id);
+          setFocusedProgram(null);
+        }
+      } else if (e.key === 'Enter') {
+        if (activePane === 'groups') {
+          e.preventDefault();
+          setActivePane('channels');
+          setMobileStep('channels');
+        } else if (activePane === 'channels' && focusedChannel) {
+          e.preventDefault();
+          handleChannelClick(focusedChannel);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    activeView,
+    activePane,
+    allGroupRows,
+    selectedGroup,
+    visibleChannels,
+    focusedChannel,
+    baseChannels,
+    dialBuffer,
+    managerOpen,
+    remindersOpen,
+    epgModalChannel,
+    handleChannelClick,
+    recordChannelWatch,
+  ]);
+
+  // Day selector for EPG Guide (Today / Tomorrow / +2 days)
+  const dayOptions = useMemo(() => {
+    const base = new Date(nowMs);
+    return [0, 1, 2].map((offset) => {
+      const d = new Date(base.getTime() + offset * 86_400_000);
+      return {
+        offset,
+        label: offset === 0 ? 'Hoy' : offset === 1 ? 'Mañana' : formatDayMadrid(d.getTime()),
+      };
+    });
+  }, [nowMs]);
+
   const guideStartMs = useMemo(() => {
-    const base = new Date(nowMs + dayOffset * 86_400_000);
-    base.setSeconds(0, 0);
-    const mins = base.getMinutes();
-    base.setMinutes(mins < 30 ? 0 : 30);
-    return base.getTime() + hourScrollOffset * 3_600_000;
-  }, [nowMs, dayOffset, hourScrollOffset]);
+    const base = nowMs + selectedDayOffset * 86_400_000 + guideOffsetMinutes * 60_000;
+    const slotMs = SLOT_MINUTES * 60_000;
+    return Math.floor(base / slotMs) * slotMs;
+  }, [nowMs, selectedDayOffset, guideOffsetMinutes]);
 
+  const guideEndMs = guideStartMs + VISIBLE_SLOTS * SLOT_MINUTES * 60_000;
   const timeSlots = useMemo(
     () => Array.from({ length: VISIBLE_SLOTS }, (_, i) => guideStartMs + i * SLOT_MINUTES * 60_000),
     [guideStartMs]
   );
   const totalTimelineWidthPx = VISIBLE_SLOTS * SLOT_WIDTH_PX;
-  const guideEndMs = guideStartMs + VISIBLE_SLOTS * SLOT_MINUTES * 60_000;
-
-  const nowIndicatorOffsetPx = useMemo(() => {
+  const nowIndicatorLeftPx = useMemo(() => {
     if (nowMs < guideStartMs || nowMs > guideEndMs) return null;
-    const ratio = (nowMs - guideStartMs) / (guideEndMs - guideStartMs);
-    return Math.round(ratio * totalTimelineWidthPx);
+    return ((nowMs - guideStartMs) / (guideEndMs - guideStartMs)) * totalTimelineWidthPx;
   }, [nowMs, guideStartMs, guideEndMs, totalTimelineWidthPx]);
 
-  // Categories for pills
-  const categoryOptions = useMemo(() => {
-    const standard = [
-      'Generalistas',
-      'Cine',
-      'Series',
-      'Deportes',
-      'Documentales',
-      'Noticias',
-      'Infantil',
-      'Autonómicos',
-    ];
-    const present = new Set<string>();
-    for (const ch of liveChannels) {
-      present.add(classifySpanishTvBucket(ch.effectiveGroup, ch.effectiveName));
-    }
-    const visibleStandard = standard.filter((s) => present.has(s));
-    const userExtra = allGroups
-      .filter((g) => !g.hidden && g.count > 0 && !visibleStandard.includes(g.name))
-      .slice(0, 12)
-      .map((g) => g.name);
-    return [...visibleStandard, ...userExtra];
-  }, [liveChannels, allGroups]);
-
-  // Sections for the "Ahora" view (Plex Live TV inspired)
+  // "Ahora" horizontal sections
   const nowSections = useMemo(() => {
     const sections: Array<{ id: string; title: string; channels: ResolvedChannel[] }> = [];
-
-    const favChannels = filteredChannels.filter((c) => favIdSet.has(c.id));
-    if (favChannels.length > 0) {
-      sections.push({ id: 'favs', title: 'Favoritos', channels: favChannels.slice(0, 20) });
+    const favList = baseChannels.filter((c) => favChannelSet.has(c.id));
+    if (favList.length > 0) sections.push({ id: 'favs', title: 'Favoritos', channels: favList.slice(0, 24) });
+    const recentList = recentChannelIds
+      .map((id) => baseChannels.find((c) => c.id === id))
+      .filter((c): c is ResolvedChannel => Boolean(c));
+    if (recentList.length > 0) {
+      sections.push({ id: 'recent', title: 'Vistos recientemente', channels: recentList.slice(0, 20) });
     }
-
-    const recentChannels = [...filteredChannels]
-      .filter((c) => Boolean(state.channelCustomizations[c.id]?.lastWatchedAt))
-      .sort(
-        (a, b) =>
-          (state.channelCustomizations[b.id]?.lastWatchedAt || 0) -
-          (state.channelCustomizations[a.id]?.lastWatchedAt || 0)
-      );
-    if (recentChannels.length > 0) {
-      sections.push({ id: 'recent', title: 'Últimos canales', channels: recentChannels.slice(0, 12) });
+    const buckets = new Map<string, ResolvedChannel[]>();
+    for (const ch of baseChannels) {
+      const bucket = classifySpanishTvBucket(ch.effectiveGroup, ch.effectiveName);
+      const list = buckets.get(bucket) || [];
+      if (list.length < 24) {
+        list.push(ch);
+        buckets.set(bucket, list);
+      }
     }
-
-    const bucketOrder = [
-      'Generalistas',
-      'Cine',
-      'Series',
-      'Deportes',
-      'Documentales',
-      'Noticias',
-      'Infantil',
-      'Autonómicos',
-    ];
-    const byBucket = new Map<string, ResolvedChannel[]>();
-    for (const ch of filteredChannels) {
-      const b = classifySpanishTvBucket(ch.effectiveGroup, ch.effectiveName);
-      const list = byBucket.get(b);
-      if (list) list.push(ch);
-      else byBucket.set(b, [ch]);
-    }
-
-    for (const b of bucketOrder) {
-      const list = byBucket.get(b);
+    const order = ['Generalistas', 'Deportes', 'Cine', 'Series', 'Documentales', 'Noticias', 'Infantil', 'Autonómicos'];
+    for (const name of order) {
+      const list = buckets.get(name);
       if (list && list.length > 0) {
-        sections.push({ id: `bucket-${b}`, title: b, channels: list.slice(0, 18) });
-        byBucket.delete(b);
+        sections.push({ id: `bucket-${name}`, title: name, channels: list });
+        buckets.delete(name);
       }
     }
-    for (const [b, list] of byBucket.entries()) {
-      if (list.length > 0 && sections.length < 14) {
-        sections.push({ id: `extra-${b}`, title: b, channels: list.slice(0, 14) });
-      }
+    for (const [name, list] of buckets.entries()) {
+      if (sections.length >= 12) break;
+      sections.push({ id: `extra-${name}`, title: name, channels: list });
     }
     return sections;
-  }, [filteredChannels, favIdSet, state.channelCustomizations]);
+  }, [baseChannels, favChannelSet, recentChannelIds]);
 
-  // All available EPG channel keys for manual EPG binding modal
+  const activeReminders = useMemo(
+    () => (state.tvReminders || []).filter((r) => r.endTime > nowMs).sort((a, b) => a.startTime - b.startTime),
+    [state.tvReminders, nowMs]
+  );
+
+  const hasReminderForProgram = useCallback(
+    (programId: string) => activeReminders.some((r) => r.programId === programId),
+    [activeReminders]
+  );
+
+  const toggleProgramReminder = useCallback(
+    (ch: ResolvedChannel, prog: EpgProgram) => {
+      const existing = activeReminders.find((r) => r.programId === prog.id);
+      if (existing) {
+        removeTvReminder(existing.id);
+      } else {
+        addTvReminder({
+          channelId: ch.id,
+          channelName: ch.effectiveName,
+          programId: prog.id,
+          programTitle: prog.title,
+          startTime: prog.startTime,
+          endTime: prog.endTime,
+          leadMinutes: 5,
+        });
+      }
+    },
+    [activeReminders, addTvReminder, removeTvReminder]
+  );
+
   const allEpgChannelKeys = useMemo(() => {
-    const keys = Array.from(epgByChannel.keys());
     const q = epgSearchText.trim().toLowerCase();
-    return (q ? keys.filter((k) => k.toLowerCase().includes(q)) : keys).slice(0, 40);
+    return Array.from(epgByChannel.keys())
+      .filter((k) => !q || k.toLowerCase().includes(q))
+      .slice(0, 60);
   }, [epgByChannel, epgSearchText]);
 
-  const playChannelWithSelectedVersion = (ch: ResolvedChannel) => {
-    const preferredVerId = selectedVersionByChannel[ch.id];
-    const version = ch.alternativeVersions?.find((v) => v.channelId === preferredVerId);
-    if (version) {
-      onOpenFullscreen({
-        ...ch,
-        streamUrl: version.streamUrl,
-        format: version.format,
-        quality: version.quality,
-        codec: version.codec,
-      });
-    } else {
-      onOpenFullscreen(ch);
-    }
-  };
+  const hasHiddenAdultChannels = useMemo(
+    () => liveChannels.some((c) => c.isAdult) && !adultUnlocked,
+    [liveChannels, adultUnlocked]
+  );
 
+  const activeGroupLabel = useMemo(() => {
+    const found = allGroupRows.find((g) => g.id === selectedGroup);
+    return found ? found.label : selectedGroup;
+  }, [allGroupRows, selectedGroup]);
+
+  // Empty state when no IPTV playlist has been added yet
   if (liveChannels.length === 0) {
     return (
-      <div className="min-h-screen bg-[#08090C] pt-24 pb-24 px-4 sm:px-8 max-w-[1440px] mx-auto">
-        <div className="rounded-2xl bg-[#111319] border border-white/[0.08] p-10 text-center max-w-xl mx-auto">
-          <div className="w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-400/30 text-amber-400 flex items-center justify-center mx-auto mb-4">
-            <Radio className="w-7 h-7" />
-          </div>
-          <h1 className="font-display text-xl font-bold text-white mb-2">
-            Sin canales de TV en directo todavía
-          </h1>
-          <p className="text-sm text-slate-400 mb-6">
-            Añade tu lista M3U o cuenta Xtream Codes en Ajustes para ver tus canales con guía EPG estilo Plex Live TV.
-          </p>
-          {onOpenAddPlaylist && (
-            <button
-              type="button"
-              onClick={onOpenAddPlaylist}
-              className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#08090C] font-bold text-sm cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Añadir proveedor IPTV</span>
-            </button>
-          )}
+      <div
+        data-plex-live="true"
+        className="min-h-screen pt-20 md:pt-12 md:pl-[92px] pb-24 px-4 sm:px-6 bg-[#0D0D0D] flex flex-col items-center justify-center text-center"
+      >
+        <div className="w-16 h-16 rounded-2xl bg-[#1A1A1A] border border-white/[0.1] flex items-center justify-center mb-5">
+          <Tv className="w-8 h-8 text-[#E5A00D]" />
         </div>
+        <h1 className="font-display text-2xl sm:text-3xl font-bold text-white tracking-tight">
+          TV en directo y Guía EPG
+        </h1>
+        <p className="text-sm text-[#B3B3B3] mt-2.5 max-w-md leading-relaxed">
+          Añade tu lista M3U o cuenta Xtream Codes para disfrutar de la parrilla EPG en directo, grupos y canales con logos y reproducción dentro de la app con todos los códecs.
+        </p>
+        {onOpenAddPlaylist && (
+          <button
+            type="button"
+            onClick={onOpenAddPlaylist}
+            className="mt-6 inline-flex items-center gap-2 px-5 py-3 rounded-full bg-amber-400 hover:bg-amber-300 text-[#0D0D0D] text-sm font-bold transition-colors cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Añadir lista IPTV (M3U / Xtream)</span>
+          </button>
+        )}
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-[#08090C] text-slate-100 pt-16 sm:pt-[68px] pb-24">
-      {/* Numeric dial overlay (TiviMate / TV remote) */}
+    <div
+      data-plex-live="true"
+      className="min-h-screen pt-14 md:pt-0 md:pl-[92px] pb-24 lg:pb-8 bg-[#0D0D0D] text-white"
+    >
+      {/* Numeric Dial Overlay */}
       {dialBuffer && (
-        <div className="fixed top-20 right-8 z-50 px-5 py-3 rounded-xl bg-[#141720]/95 border-2 border-amber-400 shadow-2xl">
-          <div className="text-[10px] uppercase tracking-wider text-amber-300 font-semibold">Dial</div>
-          <div className="font-mono text-3xl font-extrabold text-white tabular-nums">{dialBuffer}</div>
+        <div className="fixed top-20 right-6 z-40 px-4 py-2 rounded-xl bg-[#161616]/95 border border-amber-400/70 shadow-2xl">
+          <div className="text-[10px] font-mono uppercase tracking-wider text-amber-400">Dial directo</div>
+          <div className="font-mono text-2xl font-bold text-white tabular-nums">{dialBuffer}</div>
         </div>
       )}
 
-      {/* Top Plex Live TV Header Bar */}
-      <div className="sticky top-[56px] sm:top-[60px] z-30 bg-[#0B0D12]/95 backdrop-blur-xl border-b border-white/[0.08]">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3">
-          {/* Left: View Switcher ("Ahora" vs "Guía TV") */}
-          <div className="flex items-center gap-2">
-            <div className="inline-flex rounded-xl bg-[#151821] p-1 border border-white/[0.08]">
+      {/* ===================== PLEX LIVE TV TOP NAVIGATION BAR ===================== */}
+      <div className="border-b border-white/[0.08] bg-[#141414]/95 sticky top-14 md:top-0 z-20 backdrop-blur-md">
+        <div className="max-w-[1640px] mx-auto px-3 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2.5">
+          {/* Left: Plex Live TV View Switcher (Guía TV | Ahora | Canales TiviMate) */}
+          <div className="flex items-center gap-2.5">
+            <div className="hidden sm:flex items-center gap-2 pr-2 border-r border-white/[0.08]">
+              <span className="w-2 h-2 rounded-full bg-[#E5A00D]" />
+              <span className="text-sm font-bold tracking-tight text-white">TV en directo</span>
+            </div>
+
+            <div className="inline-flex items-center p-1 rounded-full bg-[#1E1E1E] border border-white/[0.08]">
               <button
                 type="button"
-                data-focusable="true"
-                onClick={() => setActiveView('now')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                  activeView === 'now'
-                    ? 'bg-amber-400 text-[#08090C]'
-                    : 'text-slate-300 hover:text-white'
+                data-testid="livetv-tab-guide"
+                onClick={() => setActiveView('guide')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
+                  activeView === 'guide'
+                    ? 'bg-amber-400 text-[#0D0D0D]'
+                    : 'text-[#B3B3B3] hover:text-white'
                 }`}
               >
-                Ahora
+                <Calendar className="w-3.5 h-3.5" />
+                <span>Guía TV</span>
               </button>
               <button
                 type="button"
-                data-focusable="true"
-                onClick={() => setActiveView('guide')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                  activeView === 'guide'
-                    ? 'bg-amber-400 text-[#08090C]'
-                    : 'text-slate-300 hover:text-white'
+                data-testid="livetv-tab-now"
+                onClick={() => setActiveView('now')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
+                  activeView === 'now'
+                    ? 'bg-amber-400 text-[#0D0D0D]'
+                    : 'text-[#B3B3B3] hover:text-white'
                 }`}
               >
-                Guía TV
+                <LayoutGrid className="w-3.5 h-3.5" />
+                <span>Ahora</span>
+              </button>
+              <button
+                type="button"
+                data-testid="livetv-tab-tivimate"
+                onClick={() => setActiveView('tivimate')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
+                  activeView === 'tivimate'
+                    ? 'bg-amber-400 text-[#0D0D0D]'
+                    : 'text-[#B3B3B3] hover:text-white'
+                }`}
+              >
+                <Tv className="w-3.5 h-3.5" />
+                <span>Canales</span>
               </button>
             </div>
 
-            <span className="hidden md:inline-flex items-center gap-1.5 text-xs text-slate-300 font-mono tabular-nums ml-1">
-              <Clock className="w-3.5 h-3.5 text-amber-400" />
-              <span>{formatDayMadrid(nowMs)}</span>
-              <span className="text-slate-500">·</span>
-              <span className="text-white font-semibold">{formatTimeMadrid(nowMs)}</span>
-            </span>
+            {iptvSources.length > 1 && (
+              <select
+                aria-label="Lista IPTV activa"
+                value={selectedSourceId}
+                onChange={(e) => {
+                  setSelectedSourceId(e.target.value);
+                  setSelectedGroup('ALL');
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-[#131824] border border-white/[0.08] text-xs text-slate-200 focus:outline-none focus:border-amber-400"
+              >
+                <option value="ALL">Todas las listas ({iptvSources.length})</option>
+                {iptvSources.map((src) => (
+                  <option key={src.id} value={src.id}>
+                    {src.name}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
 
-          {/* Right: Favorites, Previous channel, Search, Filter & Channel Manager */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  setVisibleCount(GUIDE_CHANNELS_PAGE);
-                }}
-                placeholder="Buscar canal..."
-                className="w-36 sm:w-48 pl-8 pr-3 py-1.5 rounded-lg bg-[#151821] border border-white/10 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400/70"
-              />
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setFavoritesOnly((v) => !v)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
-                favoritesOnly
-                  ? 'bg-amber-400/20 border-amber-400 text-amber-300'
-                  : 'bg-[#151821] border-white/10 text-slate-300 hover:text-white'
-              }`}
-            >
-              <Star className={`w-3.5 h-3.5 ${favoritesOnly ? 'fill-amber-400 text-amber-400' : ''}`} />
-              <span>Favoritos</span>
-            </button>
-
+          {/* Right: Quick Tools (Previous channel, Filter countries/groups, Reminders, Manager, Add IPTV) */}
+          <div className="flex items-center gap-1.5 flex-wrap">
             {previousChannel && (
               <button
                 type="button"
-                onClick={() => playChannelWithSelectedVersion(previousChannel)}
+                onClick={() => handleTuneInline(previousChannel)}
                 title={`Volver a ${previousChannel.effectiveName}`}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#151821] hover:bg-white/10 border border-white/10 text-slate-200 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-slate-200 transition-colors cursor-pointer"
               >
                 <History className="w-3.5 h-3.5 text-amber-400" />
-                <span className="hidden sm:inline truncate max-w-[110px]">{previousChannel.effectiveName}</span>
+                <span className="hidden sm:inline max-w-[120px] truncate">{previousChannel.effectiveName}</span>
               </button>
             )}
 
@@ -489,429 +768,936 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
               <button
                 type="button"
                 onClick={onOpenGroupFilters}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#151821] hover:bg-white/10 border border-white/10 text-slate-200 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-slate-200 transition-colors cursor-pointer"
               >
                 <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Categorías</span>
+                <span className="hidden sm:inline">Países y grupos</span>
               </button>
             )}
 
             <button
               type="button"
-              onClick={() => setRemindersOpen((v) => !v)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
-                activeReminders.length > 0
-                  ? 'bg-sky-500/15 border-sky-400/40 text-sky-200'
-                  : 'bg-[#151821] border-white/10 text-slate-300 hover:text-white'
-              }`}
+              onClick={() => setRemindersOpen(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-slate-200 transition-colors cursor-pointer"
             >
               <Bell className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Recordatorios</span>
               {activeReminders.length > 0 && (
-                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-sky-400 text-[#08090C] font-bold">
-                  {activeReminders.length}
-                </span>
+                <span className="font-mono text-[11px] text-amber-400 tabular-nums">{activeReminders.length}</span>
               )}
             </button>
 
             <button
               type="button"
-              onClick={() => {
-                if (onRequestPinUnlock) {
-                  onRequestPinUnlock(() => setManagerOpen(true), 'Gestionar canales');
-                } else {
-                  setManagerOpen(true);
-                }
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#151821] hover:bg-white/10 border border-white/10 text-slate-200 cursor-pointer"
+              onClick={() => setManagerOpen(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-slate-200 transition-colors cursor-pointer"
             >
-              <Tv className="w-3.5 h-3.5" />
+              <Radio className="w-3.5 h-3.5" />
               <span className="hidden md:inline">Gestionar</span>
             </button>
-          </div>
-        </div>
 
-        {/* Category Filter Strip */}
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 pb-2.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedCategory('ALL');
-              setVisibleCount(GUIDE_CHANNELS_PAGE);
-            }}
-            className={`px-3 py-1 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-              selectedCategory === 'ALL'
-                ? 'bg-amber-400 text-[#08090C]'
-                : 'bg-white/[0.05] text-slate-300 hover:bg-white/[0.1] hover:text-white'
-            }`}
-          >
-            Todos ({liveChannels.length})
-          </button>
-          {categoryOptions.map((cat) => (
-            <button
-              key={cat}
-              type="button"
-              onClick={() => {
-                setSelectedCategory(cat);
-                setVisibleCount(GUIDE_CHANNELS_PAGE);
-              }}
-              className={`px-3 py-1 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                selectedCategory === cat
-                  ? 'bg-amber-400 text-[#08090C] font-bold'
-                  : 'bg-white/[0.05] text-slate-300 hover:bg-white/[0.1] hover:text-white'
-              }`}
-            >
-              {cat}
-            </button>
-          ))}
+            {hasHiddenAdultChannels && onRequestPinUnlock && (
+              <button
+                type="button"
+                onClick={() => onRequestPinUnlock(() => setAdultUnlocked(true), 'Desbloquear grupos +18')}
+                className="px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-slate-400 hover:text-white cursor-pointer"
+              >
+                +18
+              </button>
+            )}
+
+            {onOpenAddPlaylist && (
+              <button
+                type="button"
+                onClick={onOpenAddPlaylist}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-xs font-semibold text-amber-300 transition-colors cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Lista IPTV</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
       {/* =====================================================================
-          VIEW 1: GUÍA TV (Plex Live TV Design: Top Info Hero + 30-min EPG Grid)
+          VIEW 1 (DEFAULT): AUTÉNTICO MENÚ TIVIMATE (GRUPOS -> CANALES -> VÍDEO EN DIRECTO)
          ===================================================================== */}
-      {activeView === 'guide' && (
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 pt-4 space-y-4">
-          {/* Top Focused-Program Detail Hero — Updates strictly on focus/hover WITHOUT opening stream */}
-          {focusedChannel && (
+      {activeView === 'tivimate' && (
+        <div
+          data-testid="tivimate-live-layout"
+          className="max-w-[1600px] mx-auto px-3 sm:px-5 pt-3.5"
+        >
+          {/* Mobile Sticky Embedded Player when a channel is playing */}
+          {playingChannel && (
+            <div className="lg:hidden mb-3.5">
+              <InlineLiveVideoPlayer
+                channel={playingChannel}
+                effectiveName={playingChannel.effectiveName}
+                effectiveNumber={playingChannel.effectiveNumber}
+                effectiveGroup={playingChannel.effectiveGroup}
+                programTitle={playingEpg.current?.title}
+                isFavorite={favChannelSet.has(playingChannel.id)}
+                bufferProfile={state.settings.bufferProfile}
+                selectedVersionId={
+                  selectedVersionByChannel[playingChannel.id] ||
+                  state.preferredChannelVersion?.[playingChannel.id]
+                }
+                onSelectVersion={(verId) => {
+                  setSelectedVersionByChannel((prev) => ({ ...prev, [playingChannel.id]: verId }));
+                  setPreferredChannelVersion(playingChannel.id, verId);
+                }}
+                onToggleFavorite={() => toggleFavoriteChannel(playingChannel.id, activeFavList?.id)}
+                onExpandFullscreen={(ch) => onOpenFullscreen(ch)}
+                onStop={() => setPlayingChannelId(null)}
+              />
+            </div>
+          )}
+
+          {/* 3-Column TiviMate Workspace on Desktop/TV · Smooth 2-Step Drill-Down on Mobile */}
+          <div className="grid grid-cols-1 lg:grid-cols-[260px_minmax(340px,1fr)_420px] xl:grid-cols-[280px_minmax(380px,1fr)_470px] gap-3 items-start">
+            {/* ==================== COLUMNA 1: NIVEL DE GRUPOS DE CANALES ==================== */}
             <section
-              aria-label="Detalle del programa seleccionado"
-              className="rounded-2xl bg-gradient-to-r from-[#131620] via-[#10131B] to-[#0B0D12] border border-white/[0.09] p-4 sm:p-5 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-5"
+              aria-label="Grupos de canales IPTV"
+              data-testid="tivimate-groups-column"
+              onClick={() => setActivePane('groups')}
+              className={`${
+                mobileStep === 'channels' ? 'hidden lg:flex' : 'flex'
+              } flex-col rounded-xl bg-[#0D111A] border overflow-hidden lg:h-[calc(100vh-146px)] ${
+                activePane === 'groups' ? 'border-amber-400/45' : 'border-white/[0.08]'
+              }`}
             >
-              <div className="flex items-start gap-4 min-w-0 flex-1">
-                <div className="shrink-0">
-                  <ChannelLogo
-                    name={focusedChannel.effectiveName}
-                    logo={focusedChannel.logo}
-                    color={focusedChannel.logoColor}
-                    size="lg"
-                  />
+              <div className="p-3 border-b border-white/[0.08] space-y-2.5 bg-[#101521]">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Folder className="w-4 h-4 text-amber-400" />
+                    <h2 className="font-display text-sm font-bold text-white">Grupos</h2>
+                  </div>
+                  <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                    {allGroupRows.length}
+                  </span>
                 </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 mb-1">
-                    <span className="font-mono font-bold text-amber-400 tabular-nums">
-                      #{focusedChannel.effectiveNumber}
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={groupSearch}
+                    onChange={(e) => setGroupSearch(e.target.value)}
+                    placeholder="Buscar grupo..."
+                    className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-[#080B10] border border-white/[0.08] text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
+                  />
+                  {groupSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setGroupSearch('')}
+                      aria-label="Limpiar búsqueda de grupos"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto divide-y divide-white/[0.04] max-h-[65vh] lg:max-h-none">
+                {allGroupRows.map((grp) => {
+                  const active = selectedGroup === grp.id;
+                  return (
+                    <button
+                      key={grp.id}
+                      type="button"
+                      data-focusable="true"
+                      onClick={() => handleSelectGroup(grp.id)}
+                      className={`w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-amber-400 text-[#08090C] font-bold'
+                          : 'text-slate-200 hover:bg-white/[0.05]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        {grp.id === 'FAV' ? (
+                          <Star className={`w-3.5 h-3.5 shrink-0 ${active ? 'fill-current' : 'text-amber-400'}`} />
+                        ) : grp.id === 'RECENT' ? (
+                          <History className={`w-3.5 h-3.5 shrink-0 ${active ? '' : 'text-sky-400'}`} />
+                        ) : (
+                          <Tv className={`w-3.5 h-3.5 shrink-0 ${active ? '' : 'text-slate-500'}`} />
+                        )}
+                        <span className="text-xs truncate">{grp.label}</span>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <span
+                          className={`font-mono text-[11px] tabular-nums ${
+                            active ? 'text-[#08090C]/80' : 'text-slate-400'
+                          }`}
+                        >
+                          {grp.count}
+                        </span>
+                        <ChevronRight
+                          className={`w-3.5 h-3.5 ${active ? 'text-[#08090C]' : 'text-slate-600'}`}
+                        />
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* ==================== COLUMNA 2: CANALES DEL GRUPO SELECCIONADO ==================== */}
+            <section
+              aria-label="Lista de canales del grupo"
+              data-testid="tivimate-channels-column"
+              onClick={() => setActivePane('channels')}
+              className={`${
+                mobileStep === 'groups' ? 'hidden lg:flex' : 'flex'
+              } flex-col rounded-xl bg-[#0D111A] border overflow-hidden lg:h-[calc(100vh-146px)] ${
+                activePane === 'channels' ? 'border-amber-400/45' : 'border-white/[0.08]'
+              }`}
+            >
+              {/* Group Header + Channel Search */}
+              <div className="p-3 border-b border-white/[0.08] bg-[#101521] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setMobileStep('groups')}
+                      className="lg:hidden inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.08] text-xs font-semibold text-white cursor-pointer"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <span>Grupos</span>
+                    </button>
+                    <h2 className="font-display text-sm font-bold text-white truncate">
+                      {activeGroupLabel}
+                    </h2>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setOnlyWithEpg((v) => !v)}
+                      className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
+                        onlyWithEpg
+                          ? 'bg-amber-400/20 border-amber-400/50 text-amber-300'
+                          : 'bg-white/[0.04] border-white/[0.08] text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Con EPG
+                    </button>
+                    <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                      {filteredChannels.length}
                     </span>
-                    <span className="font-semibold text-white">{focusedChannel.effectiveName}</span>
-                    <span>·</span>
-                    <span>{focusedChannel.effectiveGroup}</span>
-                    <span>·</span>
-                    <span className="font-mono text-slate-300">{focusedChannel.quality}</span>
-                    {heroProgram && (
-                      <>
-                        <span>·</span>
-                        <span className="font-mono text-amber-300 tabular-nums">
-                          {formatTimeMadrid(heroProgram.startTime)}–{formatTimeMadrid(heroProgram.endTime)}
-                        </span>
-                        <span className="text-slate-400">
-                          ({heroDurationMin} min · quedan {heroRemainingMin} min)
-                        </span>
-                      </>
+                  </div>
+                </div>
+
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={channelSearch}
+                    onChange={(e) => setChannelSearch(e.target.value)}
+                    placeholder="Buscar canal, dial o programa..."
+                    className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-[#080B10] border border-white/[0.08] text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
+                  />
+                  {channelSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setChannelSearch('')}
+                      aria-label="Limpiar búsqueda de canales"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* TiviMate Channel Rows */}
+              <div
+                ref={channelListRef}
+                className="flex-1 overflow-y-auto divide-y divide-white/[0.05] max-h-[68vh] lg:max-h-none"
+              >
+                {visibleChannels.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-400 space-y-2">
+                    <p>No hay canales en este grupo con el filtro actual.</p>
+                    {(channelSearch || onlyWithEpg || selectedGroup !== 'ALL') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setChannelSearch('');
+                          setOnlyWithEpg(false);
+                          setSelectedGroup('ALL');
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/15 text-white font-semibold cursor-pointer"
+                      >
+                        Mostrar todos los canales
+                      </button>
                     )}
                   </div>
+                ) : (
+                  <>
+                    {visibleChannels.map((ch) => {
+                      const isPlaying = playingChannelId === ch.id;
+                      const isFocused = focusedChannel?.id === ch.id;
+                      const isFav = favChannelSet.has(ch.id);
+                      const { current } = getCurrentAndNext(getEpgListForChannel(ch), nowMs);
+                      const pct = current
+                        ? Math.min(
+                            100,
+                            Math.max(
+                              2,
+                              Math.round(
+                                ((nowMs - current.startTime) /
+                                  Math.max(1, current.endTime - current.startTime)) *
+                                  100
+                              )
+                            )
+                          )
+                        : 0;
 
-                  <h2 className="font-display text-lg sm:text-xl font-bold text-white truncate">
-                    {heroProgram ? heroProgram.title : `${focusedChannel.effectiveName} · Emisión en directo`}
-                  </h2>
-
-                  {heroProgram?.episodeLabel && (
-                    <div className="text-xs text-amber-300 font-medium mt-0.5">
-                      {heroProgram.episodeLabel}
-                    </div>
-                  )}
-
-                  <p className="text-xs sm:text-sm text-slate-300/90 line-clamp-2 mt-1 max-w-3xl">
-                    {heroProgram?.description ||
-                      (focusedNextProgram
-                        ? `A continuación (${formatTimeMadrid(focusedNextProgram.startTime)}): ${focusedNextProgram.title}`
-                        : 'Sin sinopsis EPG disponible para esta emisión.')}
-                  </p>
-
-                  {heroProgram && heroProgressPct > 0 && (
-                    <div className="mt-2.5 max-w-md flex items-center gap-2">
-                      <div className="flex-1 h-1.5 rounded-full bg-white/10 overflow-hidden">
-                        <div className="h-full bg-amber-400" style={{ width: `${heroProgressPct}%` }} />
-                      </div>
-                      <span className="font-mono text-[10px] text-slate-400 tabular-nums">
-                        {heroProgressPct}%
-                      </span>
-                    </div>
-                  )}
-
-                  {/* EPG ↔ VOD Bridge: watch from the beginning in Plex/IPTV VOD/Stremio */}
-                  {epgVodMatch && (
-                    <div className="mt-3 p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-400/30 flex flex-wrap items-center gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-200">
-                        <Sparkles className="w-3.5 h-3.5 text-emerald-300" />
-                        <span>Disponible a la carta · {epgVodMatch.decision.recommendationText}</span>
-                      </span>
-                      <div className="flex flex-wrap items-center gap-1.5 ml-auto">
-                        {onPlayMedia && epgVodMatch.decision.recommended && (
+                      return (
+                        <div
+                          key={ch.id}
+                          onMouseEnter={() => {
+                            // Focus updates metadata ONLY; never starts stream on hover
+                            setFocusedChannelId(ch.id);
+                            setFocusedProgram(null);
+                          }}
+                          className={`group flex items-center gap-2.5 px-3 py-2.5 transition-colors ${
+                            isPlaying
+                              ? 'bg-amber-400/15'
+                              : isFocused
+                                ? 'bg-white/[0.06]'
+                                : 'hover:bg-white/[0.04]'
+                          }`}
+                        >
                           <button
                             type="button"
-                            onClick={() =>
-                              onPlayMedia(epgVodMatch.mediaItem, epgVodMatch.decision.recommended?.source)
-                            }
-                            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-white text-[#08090C] hover:bg-slate-200 text-xs font-bold cursor-pointer"
+                            data-focusable="true"
+                            onFocus={() => {
+                              setFocusedChannelId(ch.id);
+                              setFocusedProgram(null);
+                            }}
+                            onClick={() => handleChannelClick(ch)}
+                            className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
                           >
-                            <Play className="w-3 h-3 fill-current" />
-                            <span>Ver desde el principio</span>
+                            {/* Dial Number */}
+                            <span
+                              className={`w-8 shrink-0 font-mono text-xs tabular-nums text-right ${
+                                isPlaying ? 'text-amber-300 font-bold' : 'text-slate-500'
+                              }`}
+                            >
+                              {String(ch.effectiveNumber).padStart(2, '0')}
+                            </span>
+
+                            {/* Crisp Channel Icon */}
+                            <ChannelLogo
+                              name={ch.effectiveName}
+                              logo={ch.logo}
+                              color={ch.logoColor}
+                              size="sm"
+                            />
+
+                            {/* Channel Name + Live Program + Thin Progress Bar */}
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span
+                                  className={`text-xs sm:text-[13px] font-semibold truncate ${
+                                    isPlaying ? 'text-amber-300' : 'text-white'
+                                  }`}
+                                >
+                                  {ch.effectiveName}
+                                </span>
+                                <span className="font-mono text-[10px] text-slate-400 shrink-0 tabular-nums">
+                                  {isPlaying ? 'EN DIRECTO · ' : ''}
+                                  {ch.quality}
+                                  {ch.alternativeVersions && ch.alternativeVersions.length > 1
+                                    ? ` · ${ch.alternativeVersions.length}v`
+                                    : ''}
+                                </span>
+                              </div>
+
+                              <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                                {current
+                                  ? `${current.title} · ${formatTimeMadrid(current.startTime)}–${formatTimeMadrid(current.endTime)}`
+                                  : ch.effectiveGroup}
+                              </div>
+
+                              {current && (
+                                <div className="mt-1.5 h-[2px] w-full rounded-full bg-white/10 overflow-hidden">
+                                  <div
+                                    className="h-full bg-amber-400"
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                </div>
+                              )}
+                            </div>
+                          </button>
+
+                          {/* Favorite Star Toggle */}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleFavoriteChannel(ch.id, activeFavList?.id);
+                            }}
+                            aria-label={isFav ? `Quitar ${ch.effectiveName} de favoritos` : `Añadir ${ch.effectiveName} a favoritos`}
+                            className={`p-1.5 rounded-lg shrink-0 transition-colors cursor-pointer ${
+                              isFav
+                                ? 'text-amber-400 hover:bg-amber-400/15'
+                                : 'text-slate-600 hover:text-slate-200 hover:bg-white/[0.06]'
+                            }`}
+                          >
+                            <Star className={`w-3.5 h-3.5 ${isFav ? 'fill-current' : ''}`} />
+                          </button>
+                        </div>
+                      );
+                    })}
+
+                    {filteredChannels.length > visibleCount && (
+                      <div className="p-3 text-center bg-[#0A0D14]">
+                        <button
+                          type="button"
+                          onClick={() => setVisibleCount((n) => n + CHANNELS_PAGE_SIZE)}
+                          className="px-4 py-2 rounded-lg bg-white/[0.07] hover:bg-white/15 text-xs font-semibold text-white cursor-pointer"
+                        >
+                          Cargar más canales ({filteredChannels.length - visibleCount} restantes)
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </section>
+
+            {/* ==================== COLUMNA 3: REPRODUCTOR EMBEBIDO + DETALLES EPG ==================== */}
+            <aside
+              aria-label="Reproductor integrado e información del canal"
+              data-testid="tivimate-preview-column"
+              className="hidden lg:flex flex-col gap-3 lg:h-[calc(100vh-146px)] overflow-y-auto pr-0.5"
+            >
+              {/* Top: Embedded In-App Live Player (or ready-to-play preview when no stream is active yet) */}
+              {playingChannel ? (
+                <InlineLiveVideoPlayer
+                  channel={playingChannel}
+                  effectiveName={playingChannel.effectiveName}
+                  effectiveNumber={playingChannel.effectiveNumber}
+                  effectiveGroup={playingChannel.effectiveGroup}
+                  programTitle={playingEpg.current?.title}
+                  isFavorite={favChannelSet.has(playingChannel.id)}
+                  bufferProfile={state.settings.bufferProfile}
+                  selectedVersionId={
+                    selectedVersionByChannel[playingChannel.id] ||
+                    state.preferredChannelVersion?.[playingChannel.id]
+                  }
+                  onSelectVersion={(verId) => {
+                    setSelectedVersionByChannel((prev) => ({ ...prev, [playingChannel.id]: verId }));
+                    setPreferredChannelVersion(playingChannel.id, verId);
+                  }}
+                  onToggleFavorite={() => toggleFavoriteChannel(playingChannel.id, activeFavList?.id)}
+                  onExpandFullscreen={(ch) => onOpenFullscreen(ch)}
+                  onStop={() => setPlayingChannelId(null)}
+                />
+              ) : (
+                inspectChannel && (
+                  <div className="rounded-xl overflow-hidden bg-[#0D111A] border border-white/[0.08]">
+                    <div className="aspect-video bg-[#070A10] flex flex-col items-center justify-center p-6 text-center relative">
+                      <ChannelLogo
+                        name={inspectChannel.effectiveName}
+                        logo={inspectChannel.logo}
+                        color={inspectChannel.logoColor}
+                        size="lg"
+                      />
+                      <div className="mt-3 font-display text-base font-bold text-white">
+                        <span className="font-mono text-amber-400 mr-2 tabular-nums">
+                          {String(inspectChannel.effectiveNumber).padStart(2, '0')}
+                        </span>
+                        {inspectChannel.effectiveName}
+                      </div>
+                      <div className="text-xs text-slate-400 mt-0.5">
+                        {inspectChannel.effectiveGroup} · {inspectChannel.quality}
+                      </div>
+                      <div className="mt-4 flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleTuneInline(inspectChannel)}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#08090C] text-xs font-bold transition-colors cursor-pointer"
+                        >
+                          <Play className="w-3.5 h-3.5 fill-current" />
+                          <span>Ver aquí</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onOpenFullscreen(resolveChannelVersion(inspectChannel))}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/[0.08] hover:bg-white/15 border border-white/10 text-xs font-semibold text-white transition-colors cursor-pointer"
+                        >
+                          <Maximize2 className="w-3.5 h-3.5" />
+                          <span>Pantalla completa</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )
+              )}
+
+              {/* Bottom: Current Program Metadata + EPG-to-VOD Bridge + Upcoming Schedule */}
+              {inspectChannel && (
+                <div className="rounded-xl bg-[#0D111A] border border-white/[0.08] p-4 space-y-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-mono text-amber-400 uppercase tracking-wider">
+                        {activeProgram
+                          ? `${formatTimeMadrid(activeProgram.startTime)} – ${formatTimeMadrid(activeProgram.endTime)}`
+                          : inspectChannel.effectiveGroup}
+                      </div>
+                      <h3 className="font-display text-base font-bold text-white mt-0.5 leading-snug">
+                        {activeProgram ? activeProgram.title : inspectChannel.effectiveName}
+                      </h3>
+                      {activeProgram?.category && (
+                        <div className="text-xs text-slate-400 mt-0.5">{activeProgram.category}</div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEpgModalChannel(inspectChannel);
+                        setEpgSearchText(inspectChannel.effectiveName);
+                      }}
+                      title="Asociar guía EPG manualmente"
+                      className="p-2 rounded-lg bg-white/[0.05] hover:bg-white/10 border border-white/[0.08] text-slate-300 hover:text-white shrink-0 cursor-pointer"
+                    >
+                      <Link2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {activeProgram?.description && (
+                    <p className="text-xs text-slate-300 leading-relaxed line-clamp-3">
+                      {activeProgram.description}
+                    </p>
+                  )}
+
+                  {/* Quick Channel Actions when focused channel differs from currently playing */}
+                  {playingChannelId && playingChannelId !== inspectChannel.id && (
+                    <div className="flex items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => handleTuneInline(inspectChannel)}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#08090C] text-xs font-bold cursor-pointer"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        <span>Cambiar a {inspectChannel.effectiveName}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenFullscreen(resolveChannelVersion(inspectChannel))}
+                        className="px-3 py-2 rounded-lg bg-white/[0.07] hover:bg-white/15 text-xs font-semibold text-white cursor-pointer"
+                      >
+                        Pantalla completa
+                      </button>
+                    </div>
+                  )}
+
+                  {/* EPG <-> VOD Bridge ("Ver desde el principio" in Plex / IPTV / Stremio) */}
+                  {vodBridgeMatch && (onPlayMedia || onSelectMedia) && (
+                    <div className="p-3 rounded-lg bg-[#131926] border border-sky-400/25 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-semibold text-sky-300 flex items-center gap-1">
+                          <Sparkles className="w-3 h-3" />
+                          <span>Disponible bajo demanda</span>
+                        </div>
+                        <div className="text-xs font-bold text-white truncate mt-0.5">
+                          {vodBridgeMatch.mediaItem.title}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {onPlayMedia && (
+                          <button
+                            type="button"
+                            onClick={() => onPlayMedia(vodBridgeMatch.mediaItem)}
+                            className="px-2.5 py-1.5 rounded-lg bg-sky-400 hover:bg-sky-300 text-[#08090C] text-[11px] font-bold cursor-pointer"
+                          >
+                            Desde el inicio
                           </button>
                         )}
                         {onSelectMedia && (
                           <button
                             type="button"
-                            onClick={() => onSelectMedia(epgVodMatch.mediaItem)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-xs text-white font-medium cursor-pointer"
+                            onClick={() => onSelectMedia(vodBridgeMatch.mediaItem)}
+                            className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                            aria-label="Ver ficha"
                           >
-                            <Info className="w-3 h-3" />
-                            <span>Ver ficha</span>
+                            <Info className="w-3.5 h-3.5" />
                           </button>
                         )}
                         <button
                           type="button"
-                          onClick={() => toggleWatchlist(epgVodMatch.mediaItem.id)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-xs text-slate-200 cursor-pointer"
+                          onClick={() => toggleWatchlist(vodBridgeMatch.mediaItem.id)}
+                          aria-label="Guardar en Mi lista"
+                          className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white cursor-pointer"
                         >
-                          {activeProfile.watchlistIds.includes(epgVodMatch.mediaItem.id) ? (
-                            <Check className="w-3 h-3 text-emerald-300" />
+                          {activeProfile.watchlistIds.includes(vodBridgeMatch.mediaItem.id) ? (
+                            <Check className="w-3.5 h-3.5 text-amber-400" />
                           ) : (
-                            <Plus className="w-3 h-3" />
+                            <Plus className="w-3.5 h-3.5" />
                           )}
-                          <span>Mi lista</span>
                         </button>
                       </div>
                     </div>
                   )}
 
-                  {/* Future program TV reminder control */}
-                  {heroProgram && heroProgram.startTime > nowMs && (
-                    <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                      {heroExistingReminder ? (
-                        <button
-                          type="button"
-                          onClick={() => removeTvReminder(heroExistingReminder.id)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-sky-500/20 border border-sky-400/40 text-sky-200 text-xs font-semibold hover:bg-rose-500/20 hover:border-rose-400/40 hover:text-rose-200 cursor-pointer"
-                        >
-                          <BellOff className="w-3.5 h-3.5" />
-                          <span>
-                            Recordatorio activo ({heroExistingReminder.leadMinutes === 0 ? 'al comenzar' : `${heroExistingReminder.leadMinutes} min antes`}) · Cancelar
-                          </span>
-                        </button>
-                      ) : (
-                        <>
-                          <select
-                            aria-label="Antelación del recordatorio"
-                            value={reminderLeadMin}
-                            onChange={(e) => setReminderLeadMin(Number(e.target.value) as 0 | 5 | 10 | 15)}
-                            className="px-2.5 py-1 rounded-lg bg-black/40 border border-white/15 text-xs text-slate-200 cursor-pointer"
-                          >
-                            <option value={0} className="bg-[#12151E]">Al comenzar</option>
-                            <option value={5} className="bg-[#12151E]">5 min antes</option>
-                            <option value={10} className="bg-[#12151E]">10 min antes</option>
-                            <option value={15} className="bg-[#12151E]">15 min antes</option>
-                          </select>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              addTvReminder({
-                                channelId: focusedChannel.id,
-                                channelName: focusedChannel.effectiveName,
-                                programId: heroProgram.id,
-                                programTitle: heroProgram.title,
-                                startTime: heroProgram.startTime,
-                                endTime: heroProgram.endTime,
-                                leadMinutes: reminderLeadMin,
-                              })
-                            }
-                            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-200 text-xs font-semibold cursor-pointer"
-                          >
-                            <Bell className="w-3.5 h-3.5" />
-                            <span>Crear recordatorio</span>
-                          </button>
-                        </>
+                  {/* Upcoming Schedule on this Channel */}
+                  <div className="pt-2 border-t border-white/[0.08] space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                        A continuación
+                      </span>
+                      <Clock className="w-3.5 h-3.5 text-slate-500" />
+                    </div>
+                    {upcomingForInspect.length === 0 ? (
+                      <div className="text-xs text-slate-500">
+                        Sin programación futura cargada para este canal.
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {upcomingForInspect.map((prog) => {
+                          const reminded = hasReminderForProgram(prog.id);
+                          return (
+                            <div
+                              key={prog.id}
+                              className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#090C12] border border-white/[0.05]"
+                            >
+                              <div className="min-w-0">
+                                <div className="text-xs font-medium text-slate-200 truncate">
+                                  {prog.title}
+                                </div>
+                                <div className="font-mono text-[10px] text-slate-400 tabular-nums mt-0.5">
+                                  {formatTimeMadrid(prog.startTime)} – {formatTimeMadrid(prog.endTime)}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => toggleProgramReminder(inspectChannel, prog)}
+                                aria-label={reminded ? 'Quitar recordatorio' : 'Crear recordatorio'}
+                                className={`p-1.5 rounded-md border shrink-0 cursor-pointer ${
+                                  reminded
+                                    ? 'bg-amber-400/20 border-amber-400/50 text-amber-300'
+                                    : 'bg-white/[0.04] border-white/[0.08] text-slate-400 hover:text-white'
+                                }`}
+                              >
+                                {reminded ? <BellOff className="w-3.5 h-3.5" /> : <Bell className="w-3.5 h-3.5" />}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </aside>
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          VIEW 1 (DEFAULT): PLEX LIVE TV — GUÍA TV (HERO SUPERIOR + PARRILLA EPG)
+         ===================================================================== */}
+      {activeView === 'guide' && (
+        <div
+          data-testid="plex-live-guide"
+          className="max-w-[1640px] mx-auto px-3 sm:px-6 pt-4 space-y-4"
+        >
+          {/* Plex Live TV Top Selected-Program Hero Info Banner (never auto-opens stream on focus) */}
+          {inspectChannel && (
+            <section
+              aria-label="Programa seleccionado en Guía TV"
+              className="rounded-2xl bg-[#161616] border border-white/[0.08] overflow-hidden"
+            >
+              <div className="grid grid-cols-1 lg:grid-cols-[1fr_360px] gap-4 p-4 sm:p-5 items-center">
+                <div className="space-y-3 min-w-0">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <ChannelLogo
+                      name={inspectChannel.effectiveName}
+                      logo={inspectChannel.logo}
+                      color={inspectChannel.logoColor}
+                      size="md"
+                    />
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#E5A00D]/20 text-amber-400 font-bold uppercase tracking-wider text-[10px]">
+                          EN DIRECTO
+                        </span>
+                        <span className="font-mono text-amber-400 font-semibold tabular-nums">
+                          {String(inspectChannel.effectiveNumber).padStart(2, '0')}
+                        </span>
+                        <span className="font-semibold text-white truncate">
+                          {inspectChannel.effectiveName}
+                        </span>
+                        <span className="text-[#808080]">·</span>
+                        <span className="text-[#B3B3B3] truncate">{inspectChannel.effectiveGroup}</span>
+                        <span className="text-[#808080]">·</span>
+                        <span className="font-mono text-[11px] text-[#B3B3B3]">{inspectChannel.quality}</span>
+                      </div>
+                      <h2 className="font-display text-lg sm:text-xl font-bold text-white mt-1 truncate">
+                        {activeProgram ? activeProgram.title : `${inspectChannel.effectiveName} · Emisión en directo`}
+                      </h2>
+                    </div>
+                  </div>
+
+                  {activeProgram && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-2.5 text-xs font-mono text-[#B3B3B3] tabular-nums">
+                        <span className="text-amber-400">
+                          {formatTimeMadrid(activeProgram.startTime)} – {formatTimeMadrid(activeProgram.endTime)}
+                        </span>
+                        {activeProgram.category && (
+                          <>
+                            <span className="text-[#666666]">·</span>
+                            <span className="font-sans text-[#B3B3B3]">{activeProgram.category}</span>
+                          </>
+                        )}
+                      </div>
+                      {activeProgram.startTime <= nowMs && activeProgram.endTime > nowMs && (
+                        <div className="max-w-md h-1.5 rounded-full bg-white/[0.12] overflow-hidden">
+                          <div
+                            className="h-full bg-[#E5A00D] rounded-full"
+                            style={{
+                              width: `${Math.min(
+                                100,
+                                Math.max(
+                                  4,
+                                  ((nowMs - activeProgram.startTime) /
+                                    Math.max(1, activeProgram.endTime - activeProgram.startTime)) *
+                                    100
+                                )
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                      )}
+                      {activeProgram.description && (
+                        <p className="text-xs sm:text-sm text-[#B3B3B3] leading-relaxed line-clamp-2 max-w-3xl">
+                          {activeProgram.description}
+                        </p>
                       )}
                     </div>
                   )}
-                </div>
-              </div>
 
-              {/* Channel Actions + Grouped Versions Switcher (La 1 4K / FHD / HD) */}
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {focusedChannel.alternativeVersions && focusedChannel.alternativeVersions.length > 1 && (
-                  <div className="inline-flex items-center gap-1 rounded-xl bg-black/40 border border-white/10 p-1">
-                    {focusedChannel.alternativeVersions.map((ver, idx) => {
-                      const activeVerId =
-                        selectedVersionByChannel[focusedChannel.id] ||
-                        focusedChannel.alternativeVersions![0].channelId;
-                      const isSel = activeVerId === ver.channelId;
-                      return (
-                        <button
-                          key={`${ver.channelId}-${idx}`}
-                          type="button"
-                          onClick={() => {
-                            setSelectedVersionByChannel((prev) => ({
-                              ...prev,
-                              [focusedChannel.id]: ver.channelId,
-                            }));
-                            setPreferredChannelVersion(focusedChannel.id, ver.channelId);
-                          }}
-                          className={`px-2 py-1 rounded-lg font-mono text-[11px] font-bold transition-colors cursor-pointer ${
-                            isSel
-                              ? 'bg-amber-400 text-[#08090C]'
-                              : 'text-slate-300 hover:text-white'
-                          }`}
-                        >
-                          {ver.quality}
-                        </button>
-                      );
-                    })}
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => handleTuneInline(inspectChannel)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-amber-400 hover:bg-amber-300 text-[#0D0D0D] text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <span>Ver en la guía</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenFullscreen(resolveChannelVersion(inspectChannel))}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#242424] hover:bg-[#303030] border border-white/[0.1] text-xs font-semibold text-white transition-colors cursor-pointer"
+                    >
+                      <Maximize2 className="w-3.5 h-3.5" />
+                      <span>Pantalla completa</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleFavoriteChannel(inspectChannel.id, activeFavList?.id)}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border text-xs font-semibold transition-colors cursor-pointer ${
+                        favChannelSet.has(inspectChannel.id)
+                          ? 'bg-amber-400/20 border-amber-400/50 text-amber-300'
+                          : 'bg-[#242424] border-white/[0.08] text-[#B3B3B3] hover:text-white'
+                      }`}
+                    >
+                      <Star className={`w-3.5 h-3.5 ${favChannelSet.has(inspectChannel.id) ? 'fill-current' : ''}`} />
+                      <span>{favChannelSet.has(inspectChannel.id) ? 'Favorito' : 'Añadir a favoritos'}</span>
+                    </button>
+                    {activeProgram && activeProgram.startTime > nowMs && (
+                      <button
+                        type="button"
+                        onClick={() => toggleProgramReminder(inspectChannel, activeProgram)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#242424] hover:bg-[#303030] border border-white/[0.08] text-xs font-semibold text-white transition-colors cursor-pointer"
+                      >
+                        {hasReminderForProgram(activeProgram.id) ? (
+                          <BellOff className="w-3.5 h-3.5 text-amber-400" />
+                        ) : (
+                          <Bell className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {hasReminderForProgram(activeProgram.id) ? 'Quitar aviso' : 'Recordar'}
+                        </span>
+                      </button>
+                    )}
+                    {vodBridgeMatch && onPlayMedia && (
+                      <button
+                        type="button"
+                        onClick={() => onPlayMedia(vodBridgeMatch.mediaItem)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white text-[#0D0D0D] hover:bg-neutral-200 text-xs font-bold transition-colors cursor-pointer"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>Ver desde el principio</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Right: Optional Inline Live Video Preview ONLY after explicit Play */}
+                {playingChannel ? (
+                  <div className="w-full">
+                    <InlineLiveVideoPlayer
+                      channel={playingChannel}
+                      effectiveName={playingChannel.effectiveName}
+                      effectiveNumber={playingChannel.effectiveNumber}
+                      effectiveGroup={playingChannel.effectiveGroup}
+                      programTitle={playingEpg.current?.title}
+                      isFavorite={favChannelSet.has(playingChannel.id)}
+                      bufferProfile={state.settings.bufferProfile}
+                      selectedVersionId={
+                        selectedVersionByChannel[playingChannel.id] ||
+                        state.preferredChannelVersion?.[playingChannel.id]
+                      }
+                      onSelectVersion={(verId) => {
+                        setSelectedVersionByChannel((prev) => ({ ...prev, [playingChannel.id]: verId }));
+                        setPreferredChannelVersion(playingChannel.id, verId);
+                      }}
+                      onToggleFavorite={() => toggleFavoriteChannel(playingChannel.id, activeFavList?.id)}
+                      onExpandFullscreen={(ch) => onOpenFullscreen(ch)}
+                      onStop={() => setPlayingChannelId(null)}
+                    />
+                  </div>
+                ) : (
+                  <div className="hidden lg:flex flex-col justify-between p-4 rounded-xl bg-[#1E1E1E] border border-white/[0.06] h-full min-h-[140px]">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[#808080]">
+                      A continuación en {inspectChannel.effectiveName}
+                    </div>
+                    {upcomingForInspect.length === 0 ? (
+                      <p className="text-xs text-[#808080] my-2">
+                        Sin programación futura cargada para este canal.
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5 my-2">
+                        {upcomingForInspect.slice(0, 2).map((prog) => (
+                          <div key={prog.id} className="flex items-center justify-between gap-2 text-xs">
+                            <span className="text-white truncate">{prog.title}</span>
+                            <span className="font-mono text-[11px] text-[#B3B3B3] shrink-0 tabular-nums">
+                              {formatTimeMadrid(prog.startTime)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <div className="text-[11px] text-[#808080]">
+                      Pulsa en cualquier programa de la parrilla para sintonizar.
+                    </div>
                   </div>
                 )}
-
-                <button
-                  type="button"
-                  data-focusable="true"
-                  onClick={() => playChannelWithSelectedVersion(focusedChannel)}
-                  className="min-h-[42px] inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#08090C] font-bold text-sm transition-colors cursor-pointer"
-                >
-                  <Play className="w-4 h-4 fill-current" />
-                  <span>Ver en directo</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => toggleFavoriteChannel(focusedChannel.id, primaryFavList?.id)}
-                  aria-label="Añadir o quitar de favoritos"
-                  className={`min-h-[42px] px-3 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                    favIdSet.has(focusedChannel.id)
-                      ? 'bg-amber-400/20 border-amber-400 text-amber-300'
-                      : 'bg-white/[0.06] border-white/10 text-slate-200 hover:bg-white/10'
-                  }`}
-                >
-                  <Star className={`w-4 h-4 ${favIdSet.has(focusedChannel.id) ? 'fill-amber-400 text-amber-400' : ''}`} />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEpgSearchText(focusedChannel.effectiveName);
-                    setEpgModalChannel(focusedChannel);
-                  }}
-                  title="Asociar guía EPG manualmente"
-                  className="min-h-[42px] px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/10 border border-white/10 text-xs text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Link2 className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">EPG</span>
-                </button>
               </div>
             </section>
           )}
 
-          {/* Timeline Controls Bar (Day selector + Back to Now + Time step) */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setDayOffset(0);
-                  setHourScrollOffset(0);
-                }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
-                  dayOffset === 0
-                    ? 'bg-amber-400 text-[#08090C]'
-                    : 'bg-[#141720] text-slate-300 hover:text-white border border-white/10'
-                }`}
-              >
-                <Calendar className="w-3.5 h-3.5" />
-                <span>Hoy</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setDayOffset(1);
-                  setHourScrollOffset(0);
-                }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                  dayOffset === 1
-                    ? 'bg-amber-400 text-[#08090C]'
-                    : 'bg-[#141720] text-slate-300 hover:text-white border border-white/10'
-                }`}
-              >
-                Mañana
-              </button>
-              {(dayOffset !== 0 || hourScrollOffset !== 0) && (
+          {/* Plex Live TV Guide Toolbar (Days, Categories, Timeline Jump) */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 p-3 rounded-xl bg-[#161616] border border-white/[0.08]">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {dayOptions.map((d) => (
                 <button
+                  key={d.offset}
                   type="button"
                   onClick={() => {
-                    setDayOffset(0);
-                    setHourScrollOffset(0);
+                    setSelectedDayOffset(d.offset);
+                    setGuideOffsetMinutes(0);
                   }}
-                  className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-500/15 border border-amber-400/40 text-amber-300 hover:bg-amber-500/25 inline-flex items-center gap-1.5 cursor-pointer"
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
+                    selectedDayOffset === d.offset
+                      ? 'bg-amber-400 text-[#0D0D0D]'
+                      : 'bg-[#242424] text-[#B3B3B3] hover:text-white'
+                  }`}
                 >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Volver a ahora</span>
+                  {d.label}
                 </button>
-              )}
+              ))}
+              <select
+                aria-label="Filtrar grupo en Guía TV"
+                value={selectedGroup}
+                onChange={(e) => setSelectedGroup(e.target.value)}
+                className="px-3 py-1.5 rounded-full bg-[#242424] border border-white/[0.08] text-xs text-white focus:outline-none focus:border-amber-400"
+              >
+                {allGroupRows.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.label} ({g.count})
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setHourScrollOffset((h) => h - 2)}
+                onClick={() => setGuideOffsetMinutes((m) => m - 120)}
                 aria-label="Retroceder 2 horas"
-                className="p-1.5 rounded-lg bg-[#141720] hover:bg-white/10 border border-white/10 text-slate-200 cursor-pointer"
+                className="p-2 rounded-full bg-[#242424] hover:bg-[#303030] text-white cursor-pointer"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
-              <span className="font-mono text-xs text-slate-300 px-2 tabular-nums">
-                {formatTimeMadrid(guideStartMs)} – {formatTimeMadrid(guideEndMs)}
-              </span>
               <button
                 type="button"
-                onClick={() => setHourScrollOffset((h) => h + 2)}
+                onClick={() => {
+                  setSelectedDayOffset(0);
+                  setGuideOffsetMinutes(0);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#242424] hover:bg-[#303030] text-xs font-semibold text-white cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-amber-400" />
+                <span>Ahora</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setGuideOffsetMinutes((m) => m + 120)}
                 aria-label="Avanzar 2 horas"
-                className="p-1.5 rounded-lg bg-[#141720] hover:bg-white/10 border border-white/10 text-slate-200 cursor-pointer"
+                className="p-2 rounded-full bg-[#242424] hover:bg-[#303030] text-white cursor-pointer"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
             </div>
           </div>
 
-          {/* Horizontal 30-Minute Plex Live TV EPG Grid */}
-          <div className="rounded-2xl bg-[#0D1017] border border-white/[0.08] overflow-hidden">
+          {/* Plex Live TV Horizontal EPG Grid */}
+          <div className="rounded-2xl bg-[#141414] border border-white/[0.08] overflow-hidden">
             <div className="overflow-x-auto">
-              <div style={{ minWidth: `${216 + totalTimelineWidthPx}px` }}>
-                {/* Time Ruler Header */}
-                <div className="flex border-b border-white/[0.08] bg-[#121620] sticky top-0 z-20">
-                  <div className="w-[216px] shrink-0 sticky left-0 z-30 bg-[#121620] border-r border-white/[0.08] px-3 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              <div style={{ minWidth: `${250 + totalTimelineWidthPx}px` }}>
+                {/* Timeline Header */}
+                <div className="flex border-b border-white/[0.08] bg-[#1A1A1A]">
+                  <div className="w-[250px] shrink-0 px-3.5 py-3 text-xs font-semibold text-[#B3B3B3] border-r border-white/[0.08]">
                     Canales ({filteredChannels.length})
                   </div>
-                  <div className="relative flex" style={{ width: `${totalTimelineWidthPx}px` }}>
+                  <div className="flex relative" style={{ width: `${totalTimelineWidthPx}px` }}>
                     {timeSlots.map((slotMs) => (
                       <div
                         key={slotMs}
                         style={{ width: `${SLOT_WIDTH_PX}px` }}
-                        className="shrink-0 px-3 py-2.5 border-r border-white/[0.05] font-mono text-xs font-semibold text-slate-300 tabular-nums"
+                        className="shrink-0 px-3 py-3 text-xs font-mono text-[#B3B3B3] border-r border-white/[0.05] tabular-nums"
                       >
                         {formatTimeMadrid(slotMs)}
                       </div>
                     ))}
+                    {nowIndicatorLeftPx !== null && (
+                      <div
+                        aria-hidden="true"
+                        style={{ left: `${nowIndicatorLeftPx}px` }}
+                        className="pointer-events-none absolute top-1.5 -translate-x-1/2 px-1.5 py-0.5 rounded bg-[#E5A00D] text-[#0D0D0D] font-mono text-[10px] font-bold tabular-nums z-30"
+                      >
+                        {formatTimeMadrid(nowMs)}
+                      </div>
+                    )}
                   </div>
                 </div>
 
                 {/* Channel Rows */}
-                <div className="relative divide-y divide-white/[0.05]">
-                  {/* Vertical amber Now Line */}
-                  {nowIndicatorOffsetPx !== null && (
+                <div className="divide-y divide-white/[0.05] relative">
+                  {nowIndicatorLeftPx !== null && (
                     <div
                       aria-hidden="true"
-                      className="pointer-events-none absolute top-0 bottom-0 w-0.5 bg-amber-400 z-20"
-                      style={{ left: `${216 + nowIndicatorOffsetPx}px` }}
+                      style={{ left: `${250 + nowIndicatorLeftPx}px` }}
+                      className="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-[#E5A00D] z-20"
                     />
                   )}
 
-                  {filteredChannels.slice(0, visibleCount).map((ch) => {
+                  {guideChannels.map((ch) => {
                     const isFocusedCh = focusedChannel?.id === ch.id;
                     const chEpg = getEpgListForChannel(ch);
                     const visibleBlocks = chEpg.filter(
@@ -919,16 +1705,9 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                     );
 
                     return (
-                      <div
-                        key={ch.id}
-                        className={`flex transition-colors ${
-                          isFocusedCh ? 'bg-amber-400/[0.06]' : 'hover:bg-white/[0.02]'
-                        }`}
-                      >
-                        {/* Fixed Left Channel Cell */}
+                      <div key={ch.id} className="flex items-stretch hover:bg-white/[0.02]">
                         <button
                           type="button"
-                          data-focusable="true"
                           onMouseEnter={() => {
                             setFocusedChannelId(ch.id);
                             setFocusedProgram(null);
@@ -937,42 +1716,29 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                             setFocusedChannelId(ch.id);
                             setFocusedProgram(null);
                           }}
-                          onClick={() => playChannelWithSelectedVersion(ch)}
-                          className={`w-[216px] shrink-0 sticky left-0 z-10 flex items-center gap-2.5 px-3 py-2.5 text-left border-r border-white/[0.08] cursor-pointer transition-colors ${
-                            isFocusedCh
-                              ? 'bg-[#1A1C24] border-l-2 border-l-amber-400'
-                              : 'bg-[#0D1017] hover:bg-[#141822]'
+                          onClick={() => onOpenFullscreen(resolveChannelVersion(ch))}
+                          className={`w-[250px] shrink-0 px-3.5 py-2.5 flex items-center gap-3 border-r border-white/[0.08] text-left cursor-pointer transition-colors ${
+                            isFocusedCh ? 'bg-amber-400/12' : 'bg-[#141414]'
                           }`}
                         >
-                          <span className="font-mono text-[11px] text-slate-400 w-7 text-right shrink-0 tabular-nums">
-                            {ch.effectiveNumber}
-                          </span>
-                          <ChannelLogo
-                            name={ch.effectiveName}
-                            logo={ch.logo}
-                            color={ch.logoColor}
-                            size="sm"
-                          />
+                          <ChannelLogo name={ch.effectiveName} logo={ch.logo} color={ch.logoColor} size="sm" />
                           <div className="min-w-0 flex-1">
                             <div className="text-xs font-semibold text-white truncate">
+                              <span className="font-mono text-[#808080] mr-1.5 tabular-nums">
+                                {ch.effectiveNumber}
+                              </span>
                               {ch.effectiveName}
                             </div>
-                            <div className="text-[10px] text-slate-400 flex items-center gap-1.5">
-                              <span>{ch.quality}</span>
-                              {ch.alternativeVersions && ch.alternativeVersions.length > 1 && (
-                                <span className="text-amber-300/90">
-                                  · {ch.alternativeVersions.length} v.
-                                </span>
-                              )}
+                            <div className="text-[10px] text-[#808080] truncate">
+                              {ch.quality} · {ch.effectiveGroup}
                             </div>
                           </div>
+                          {favChannelSet.has(ch.id) && (
+                            <Star className="w-3.5 h-3.5 text-amber-400 fill-current shrink-0" />
+                          )}
                         </button>
 
-                        {/* Horizontal Timeline Track */}
-                        <div
-                          className="relative h-[58px] shrink-0"
-                          style={{ width: `${totalTimelineWidthPx}px` }}
-                        >
+                        <div className="relative h-[60px] shrink-0" style={{ width: `${totalTimelineWidthPx}px` }}>
                           {visibleBlocks.length === 0 ? (
                             <button
                               type="button"
@@ -984,17 +1750,11 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                                 setFocusedChannelId(ch.id);
                                 setFocusedProgram(null);
                               }}
-                              onClick={() => playChannelWithSelectedVersion(ch)}
-                              className={`absolute inset-y-1 inset-x-1 rounded-lg px-3 flex items-center justify-between text-left border transition-colors cursor-pointer ${
-                                isFocusedCh
-                                  ? 'bg-amber-400/15 border-amber-400 text-white'
-                                  : 'bg-[#141822]/70 border-white/[0.06] text-slate-400 hover:border-amber-400/60 hover:text-white'
-                              }`}
+                              onClick={() => onOpenFullscreen(resolveChannelVersion(ch))}
+                              className="absolute inset-y-1 inset-x-1 rounded-lg px-3 flex items-center justify-between text-left border bg-[#1C1C1C] border-white/[0.06] text-[#B3B3B3] hover:border-amber-400/70 hover:text-white cursor-pointer"
                             >
-                              <span className="text-xs font-medium truncate">
-                                {ch.effectiveName} · Emisión en directo
-                              </span>
-                              <span className="text-[10px] font-mono text-slate-500">Sin EPG</span>
+                              <span className="text-xs truncate">{ch.effectiveName} · Emisión en directo</span>
+                              <span className="text-[10px] font-mono text-[#808080]">Sin EPG</span>
                             </button>
                           ) : (
                             visibleBlocks.map((prog) => {
@@ -1025,20 +1785,20 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                                     setFocusedChannelId(ch.id);
                                     setFocusedProgram(prog);
                                   }}
-                                  onClick={() => playChannelWithSelectedVersion(ch)}
+                                  onClick={() => onOpenFullscreen(resolveChannelVersion(ch))}
                                   style={{ left: `${leftPx + 2}px`, width: `${widthPx}px` }}
-                                  className={`absolute top-1 bottom-1 rounded-lg px-2.5 text-left border overflow-hidden transition-colors cursor-pointer flex flex-col justify-center ${
+                                  className={`absolute top-1 bottom-1 rounded-lg px-3 text-left border overflow-hidden transition-colors cursor-pointer flex flex-col justify-center ${
                                     isProgFocused
-                                      ? 'bg-amber-400 text-[#08090C] border-amber-300 shadow-lg z-10'
+                                      ? 'bg-amber-400 text-[#0D0D0D] border-amber-300 z-10'
                                       : isLiveNow
-                                      ? 'bg-[#1B202D] border-amber-400/35 text-white hover:border-amber-400'
-                                      : 'bg-[#131722] border-white/[0.07] text-slate-300 hover:border-amber-400/70 hover:text-white'
+                                        ? 'bg-[#242424] border-amber-400/40 text-white hover:border-amber-400'
+                                        : 'bg-[#1A1A1A] border-white/[0.06] text-[#B3B3B3] hover:border-amber-400/70 hover:text-white'
                                   }`}
                                 >
                                   <div className="text-xs font-semibold truncate">{prog.title}</div>
                                   <div
                                     className={`text-[10px] font-mono tabular-nums truncate ${
-                                      isProgFocused ? 'text-[#08090C]/80' : 'text-slate-400'
+                                      isProgFocused ? 'text-[#0D0D0D]/80' : 'text-[#808080]'
                                     }`}
                                   >
                                     {formatTimeMadrid(prog.startTime)}–{formatTimeMadrid(prog.endTime)}
@@ -1055,14 +1815,14 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
               </div>
             </div>
 
-            {filteredChannels.length > visibleCount && (
-              <div className="p-3 border-t border-white/[0.07] text-center bg-[#0B0D12]">
+            {filteredChannels.length > guideVisibleCount && (
+              <div className="p-3 border-t border-white/[0.07] text-center bg-[#141414]">
                 <button
                   type="button"
-                  onClick={() => setVisibleCount((n) => n + GUIDE_CHANNELS_PAGE)}
-                  className="px-4 py-2 rounded-xl bg-white/[0.07] hover:bg-white/15 text-xs font-semibold text-white cursor-pointer"
+                  onClick={() => setGuideVisibleCount((n) => n + GUIDE_CHANNELS_PAGE)}
+                  className="px-4 py-2 rounded-full bg-[#242424] hover:bg-[#303030] text-xs font-semibold text-white cursor-pointer"
                 >
-                  Mostrar más canales ({filteredChannels.length - visibleCount} restantes)
+                  Mostrar más canales ({filteredChannels.length - guideVisibleCount} restantes)
                 </button>
               </div>
             )}
@@ -1071,20 +1831,22 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
       )}
 
       {/* =====================================================================
-          VIEW 2: AHORA (Plex Live TV "On Now" Horizontal Category Carousels)
+          VIEW 3: AHORA (CARRUSELES POR TEMÁTICA EN DIRECTO)
          ===================================================================== */}
       {activeView === 'now' && (
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 pt-5 space-y-6">
+        <div className="max-w-[1600px] mx-auto px-3 sm:px-5 pt-5 space-y-6">
           {nowSections.map((section) => (
             <section key={section.id}>
               <div className="flex items-baseline justify-between mb-3">
                 <h2 className="font-display text-base sm:text-lg font-bold text-white tracking-tight">
                   {section.title}
                 </h2>
-                <span className="font-mono text-xs text-slate-400">{section.channels.length} canales</span>
+                <span className="font-mono text-xs text-slate-400 tabular-nums">
+                  {section.channels.length} canales
+                </span>
               </div>
 
-              <div className="flex gap-3.5 overflow-x-auto no-scrollbar pb-2">
+              <div className="flex gap-3 overflow-x-auto no-scrollbar pb-2">
                 {section.channels.map((ch) => {
                   const { current, next } = getCurrentAndNext(getEpgListForChannel(ch), nowMs);
                   const pct = current
@@ -1092,7 +1854,11 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                         100,
                         Math.max(
                           2,
-                          Math.round(((nowMs - current.startTime) / Math.max(1, current.endTime - current.startTime)) * 100)
+                          Math.round(
+                            ((nowMs - current.startTime) /
+                              Math.max(1, current.endTime - current.startTime)) *
+                              100
+                          )
                         )
                       )
                     : 0;
@@ -1103,8 +1869,8 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                       key={`${section.id}-${ch.id}`}
                       type="button"
                       data-focusable="true"
-                      onClick={() => playChannelWithSelectedVersion(ch)}
-                      className={`group shrink-0 text-left rounded-xl bg-[#12151E] border border-white/[0.08] hover:border-amber-400 focus-visible:border-amber-400 p-3.5 transition-all cursor-pointer ${
+                      onClick={() => onOpenFullscreen(resolveChannelVersion(ch))}
+                      className={`group shrink-0 text-left rounded-xl bg-[#0F131D] border border-white/[0.08] hover:border-amber-400 focus-visible:border-amber-400 p-3.5 transition-all cursor-pointer ${
                         isTv ? 'w-[320px]' : 'w-[270px] sm:w-[295px]'
                       }`}
                     >
@@ -1144,13 +1910,13 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                         {current
                           ? `${formatTimeMadrid(current.startTime)}–${formatTimeMadrid(current.endTime)} · quedan ${remMin} min`
                           : next
-                          ? `Siguiente: ${next.title}`
-                          : ch.effectiveGroup}
+                            ? `Siguiente: ${next.title}`
+                            : ch.effectiveGroup}
                       </div>
 
-                      <div className="mt-2.5 h-1 rounded-full bg-white/10 overflow-hidden">
+                      <div className="mt-2.5 h-[2px] rounded-full bg-white/10 overflow-hidden">
                         <div
-                          className="h-full bg-amber-400 transition-all"
+                          className="h-full bg-amber-400"
                           style={{ width: `${current ? pct : 100}%`, opacity: current ? 1 : 0.25 }}
                         />
                       </div>
@@ -1239,6 +2005,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
         </div>
       )}
 
+      {/* TV Reminders Modal */}
       {remindersOpen && (
         <div
           role="dialog"
@@ -1252,7 +2019,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
           <div className="w-full max-w-md rounded-2xl bg-[#12151E] border border-white/15 shadow-2xl overflow-hidden">
             <div className="p-4 border-b border-white/[0.08] flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Bell className="w-4 h-4 text-sky-400" />
+                <Bell className="w-4 h-4 text-amber-400" />
                 <h3 className="font-display text-sm font-bold text-white">
                   Recordatorios programados ({activeReminders.length})
                 </h3>
@@ -1268,7 +2035,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
             <div className="p-4 space-y-2 max-h-80 overflow-y-auto">
               {activeReminders.length === 0 ? (
                 <p className="text-xs text-slate-400 py-4 text-center">
-                  Selecciona un programa futuro en la Guía TV para crear un recordatorio discreto.
+                  Pulsa el icono de campana en la programación futura de un canal para crear un recordatorio.
                 </p>
               ) : (
                 activeReminders.map((rem) => (
