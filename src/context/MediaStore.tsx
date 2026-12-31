@@ -757,11 +757,12 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const hasPlexSource = item.sources.some((s) => s.sourceType === 'plex');
       // Only apply IPTV adult-category filter to non-Plex items so Plex cinema is never accidentally hidden
       if (hideAdult && !hasPlexSource && isAdultIptvCategory(item.iptvGroup, item.title)) continue;
-      // Strict Plex account + Plex Home user isolation
+      // Strict Plex account + Plex Home user isolation (while keeping manual/legacy 'default::primary' servers visible)
       if (
         hasPlexSource &&
         activePlexAccountScope &&
         item.plexAccountScope &&
+        item.plexAccountScope !== 'default::primary' &&
         item.plexAccountScope !== activePlexAccountScope
       ) {
         continue;
@@ -800,10 +801,12 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
     for (let i = 0; i < enabledUserCustomMediaRaw.length; i++) {
       const item = enabledUserCustomMediaRaw[i];
-      if (item.kind === 'movie' && hasMovieGroupFilter) {
+      const hasPlex = item.sources.some((s) => s.sourceType === 'plex');
+      // IPTV country/group filters must NEVER accidentally hide Plex libraries
+      if (!hasPlex && item.kind === 'movie' && hasMovieGroupFilter) {
         const grp = getMediaItemIptvGroup(item);
         if (grp && hiddenMovieGroupSet.has(grp)) continue;
-      } else if (item.kind === 'series' && hasSeriesGroupFilter) {
+      } else if (!hasPlex && item.kind === 'series' && hasSeriesGroupFilter) {
         const grp = getMediaItemIptvGroup(item);
         if (grp && hiddenSeriesGroupSet.has(grp)) continue;
       }

@@ -600,7 +600,7 @@ export async function discoverPlexServers(authToken: string): Promise<{
 }> {
   const clientIdentifier = getOrCreatePlexClientId();
   const res = await plexTvRequest<Array<Record<string, any>>>({
-    url: 'https://plex.tv/api/v2/resources?includeHttps=1&includeRelay=1',
+    url: 'https://plex.tv/api/v2/resources?includeHttps=1&includeRelay=1&includeIPv6=1',
     method: 'GET',
     headers: buildPlexHeaders(clientIdentifier, authToken),
   });
@@ -669,6 +669,8 @@ export async function scanPlexServerLibrary(
   // Try ALL discovered connection candidates (never truncate at 4)
   const candidates = server.connections;
 
+  const clientIdentifier = getOrCreatePlexClientId();
+  const basePlexHeaders = buildPlexHeaders(clientIdentifier, server.accessToken);
   let workingConn: PlexConnectionCandidate | null = null;
   let lastStatus = 0;
 
@@ -678,8 +680,8 @@ export async function scanPlexServerLibrary(
     );
     const sectionsUrl = `${conn.uri}/library/sections?X-Plex-Token=${encodeURIComponent(server.accessToken)}`;
     const probe = await smartFetchText(sectionsUrl, {
-      headers: { Accept: 'application/json' },
-      timeoutMs: 9_000,
+      headers: basePlexHeaders,
+      timeoutMs: 15_000,
     });
     if (probe.status) lastStatus = probe.status;
     if (probe.ok && probe.data) {
@@ -787,9 +789,20 @@ export async function scanPlexServerLibrary(
     };
   }
 
-  const plexFetcher: PlexJsonFetcher = async (url, timeoutMs = 18_000) => {
+  const plexFetcher: PlexJsonFetcher = async (url, timeoutMs = 45_000) => {
+    const reqHeaders: Record<string, string> = { ...basePlexHeaders };
+    // Mirror X-Plex-Container-Start / Size as HTTP headers too so PMS proxies honoring headers paginate cleanly
+    try {
+      const parsed = new URL(url);
+      const start = parsed.searchParams.get('X-Plex-Container-Start');
+      const size = parsed.searchParams.get('X-Plex-Container-Size');
+      if (start !== null) reqHeaders['X-Plex-Container-Start'] = start;
+      if (size !== null) reqHeaders['X-Plex-Container-Size'] = size;
+    } catch {
+      // ignore URL parse error
+    }
     const res = await smartFetchJson<unknown>(url, {
-      headers: { Accept: 'application/json' },
+      headers: reqHeaders,
       timeoutMs,
     });
     return {
@@ -814,12 +827,25 @@ export async function scanPlexServerLibrary(
       libraryPrefs: options?.existingLibraryPrefs,
     },
     fetcher: plexFetcher,
-    pageSize: options?.pageSize,
+    pageSize: options?.pageSize ?? 200,
+    onProgress: ({ sectionTitle, page, loaded, total }) => {
+      const totalLabel = total !== undefined ? ` / ${total.toLocaleString('es-ES')}` : '';
+      onStatus?.(
+        `${server.name} · «${sectionTitle}»: ${loaded.toLocaleString('es-ES')}${totalLabel} títulos (pág. ${page})...`
+      );
+    },
   });
 
   const media: MediaItem[] = [];
   for (const secItems of Object.values(syncResult.committedBySection)) {
     media.push(...secItems);
+  }
+  if (syncResult.partialBySection) {
+    for (const [secKey, partialItems] of Object.entries(syncResult.partialBySection)) {
+      if (!syncResult.committedBySection[secKey]) {
+        media.push(...partialItems);
+      }
+    }
   }
   const movieCount = media.filter((m) => m.kind === 'movie').length;
   const seriesCount = media.filter((m) => m.kind === 'series').length;

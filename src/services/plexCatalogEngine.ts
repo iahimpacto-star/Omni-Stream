@@ -39,7 +39,164 @@ import { detectDetailedQuality } from '../utils/qualityRanker';
 
 export const DEFAULT_PLEX_PAGE_SIZE = 100;
 const MAX_EMPTY_PAGE_RETRIES = 2;
-const MAX_SAFETY_PAGES = 500; // 50,000 items safety ceiling against infinite loops
+const MAX_PAGE_FETCH_RETRIES = 3;
+const DEFAULT_PLEX_PAGE_TIMEOUT_MS = 45_000;
+
+/**
+ * Fallback parser when a Plex server or reverse proxy ignores `Accept: application/json`
+ * and returns XML (`<MediaContainer ...><Directory .../><Video .../></MediaContainer>`).
+ */
+export function parsePlexXmlToMediaContainer(xmlText: string): { MediaContainer?: Record<string, unknown> } | null {
+  if (typeof xmlText !== 'string' || !xmlText.includes('<MediaContainer')) return null;
+  const parseAttrs = (raw: string): Record<string, string> => {
+    const attrs: Record<string, string> = {};
+    const re = /([A-Za-z0-9_:-]+)\s*=\s*"([^"]*)"/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(raw)) !== null) {
+      attrs[m[1]] = m[2]
+        .replace(/&amp;/g, '&')
+        .replace(/&quot;/g, '"')
+        .replace(/&apos;/g, "'")
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>');
+    }
+    return attrs;
+  };
+  const mcMatch = xmlText.match(/<MediaContainer\b([^>]*)>/i);
+  if (!mcMatch) return null;
+  const mcAttrs = parseAttrs(mcMatch[1]);
+  const container: Record<string, unknown> = {};
+  if (mcAttrs.size !== undefined && /^\d+$/.test(mcAttrs.size)) container.size = Number(mcAttrs.size);
+  if (mcAttrs.totalSize !== undefined && /^\d+$/.test(mcAttrs.totalSize)) container.totalSize = Number(mcAttrs.totalSize);
+  if (mcAttrs.offset !== undefined && /^\d+$/.test(mcAttrs.offset)) container.offset = Number(mcAttrs.offset);
+
+  const directories: Record<string, unknown>[] = [];
+  const dirRe = /<Directory\b([^>]*?)(?:\/>|>([\s\S]*?)<\/Directory>)/gi;
+  let dm: RegExpExecArray | null;
+  while ((dm = dirRe.exec(xmlText)) !== null) {
+    const a = parseAttrs(dm[1]);
+    directories.push({
+      ...a,
+      year: a.year && /^\d+$/.test(a.year) ? Number(a.year) : undefined,
+      addedAt: a.addedAt && /^\d+$/.test(a.addedAt) ? Number(a.addedAt) : undefined,
+      duration: a.duration && /^\d+$/.test(a.duration) ? Number(a.duration) : undefined,
+      leafCount: a.leafCount && /^\d+$/.test(a.leafCount) ? Number(a.leafCount) : undefined,
+      childCount: a.childCount && /^\d+$/.test(a.childCount) ? Number(a.childCount) : undefined,
+    });
+  }
+
+  const videos: Record<string, unknown>[] = [];
+  const vidRe = /<Video\b([^>]*?)(?:\/>|>([\s\S]*?)<\/Video>)/gi;
+  let vm: RegExpExecArray | null;
+  while ((vm = vidRe.exec(xmlText)) !== null) {
+    const a = parseAttrs(vm[1]);
+    const body = vm[2] || '';
+    const mediaList: Record<string, unknown>[] = [];
+    const mediaRe = /<Media\b([^>]*?)(?:\/>|>([\s\S]*?)<\/Media>)/gi;
+    let mm: RegExpExecArray | null;
+    while ((mm = mediaRe.exec(body)) !== null) {
+      const ma = parseAttrs(mm[1]);
+      const mBody = mm[2] || '';
+      const partList: Record<string, unknown>[] = [];
+      const partRe = /<Part\b([^>]*?)(?:\/>|>([\s\S]*?)<\/Part>)/gi;
+      let pm: RegExpExecArray | null;
+      while ((pm = partRe.exec(mBody)) !== null) {
+        const pa = parseAttrs(pm[1]);
+        const pBody = pm[2] || '';
+        const streamList: Record<string, unknown>[] = [];
+        const streamRe = /<Stream\b([^>]*?)\/>/gi;
+        let sm: RegExpExecArray | null;
+        while ((sm = streamRe.exec(pBody)) !== null) {
+          const sa = parseAttrs(sm[1]);
+          streamList.push({
+            ...sa,
+            streamType: sa.streamType ? Number(sa.streamType) : undefined,
+            channels: sa.channels ? Number(sa.channels) : undefined,
+            DOVIPresent: sa.DOVIPresent === '1' || sa.DOVIPresent === 'true',
+          });
+        }
+        partList.push({
+          ...pa,
+          size: pa.size && /^\d+$/.test(pa.size) ? Number(pa.size) : undefined,
+          duration: pa.duration && /^\d+$/.test(pa.duration) ? Number(pa.duration) : undefined,
+          Stream: streamList.length > 0 ? streamList : undefined,
+        });
+      }
+      mediaList.push({
+        ...ma,
+        bitrate: ma.bitrate && /^\d+$/.test(ma.bitrate) ? Number(ma.bitrate) : undefined,
+        duration: ma.duration && /^\d+$/.test(ma.duration) ? Number(ma.duration) : undefined,
+        Part: partList.length > 0 ? partList : undefined,
+      });
+    }
+    const guids: Array<{ id: string }> = [];
+    const guidRe = /<Guid\b([^>]*?)\/>/gi;
+    let gm: RegExpExecArray | null;
+    while ((gm = guidRe.exec(body)) !== null) {
+      const ga = parseAttrs(gm[1]);
+      if (ga.id) guids.push({ id: ga.id });
+    }
+    const genres: Array<{ tag: string }> = [];
+    const genreRe = /<Genre\b([^>]*?)\/>/gi;
+    let genM: RegExpExecArray | null;
+    while ((genM = genreRe.exec(body)) !== null) {
+      const ga = parseAttrs(genM[1]);
+      if (ga.tag) genres.push({ tag: ga.tag });
+    }
+    videos.push({
+      ...a,
+      year: a.year && /^\d+$/.test(a.year) ? Number(a.year) : undefined,
+      addedAt: a.addedAt && /^\d+$/.test(a.addedAt) ? Number(a.addedAt) : undefined,
+      duration: a.duration && /^\d+$/.test(a.duration) ? Number(a.duration) : undefined,
+      rating: a.rating ? Number(a.rating) : undefined,
+      audienceRating: a.audienceRating ? Number(a.audienceRating) : undefined,
+      index: a.index && /^\d+$/.test(a.index) ? Number(a.index) : undefined,
+      parentIndex: a.parentIndex && /^\d+$/.test(a.parentIndex) ? Number(a.parentIndex) : undefined,
+      Media: mediaList.length > 0 ? mediaList : undefined,
+      Guid: guids.length > 0 ? guids : undefined,
+      Genre: genres.length > 0 ? genres : undefined,
+    });
+  }
+
+  if (directories.length > 0) container.Directory = directories;
+  if (videos.length > 0) {
+    container.Metadata = videos;
+  } else if (directories.length > 0 && directories.some((d) => d.ratingKey !== undefined)) {
+    // Shows in /library/sections/{key}/all XML are encoded as <Directory type="show" ratingKey="..." />
+    container.Metadata = directories;
+  }
+  return { MediaContainer: container };
+}
+
+function extractPlexContainer(rawData: unknown): Record<string, unknown> | undefined {
+  if (!rawData) return undefined;
+  if (typeof rawData === 'string') {
+    const trimmed = rawData.trim();
+    if (trimmed.startsWith('<')) {
+      return parsePlexXmlToMediaContainer(trimmed)?.MediaContainer;
+    }
+    try {
+      const parsed = JSON.parse(trimmed) as { MediaContainer?: Record<string, unknown> };
+      if (parsed && typeof parsed === 'object' && parsed.MediaContainer && typeof parsed.MediaContainer === 'object') {
+        return parsed.MediaContainer;
+      }
+    } catch {
+      return undefined;
+    }
+    return undefined;
+  }
+  if (typeof rawData === 'object') {
+    const mc = (rawData as { MediaContainer?: Record<string, unknown> }).MediaContainer;
+    if (mc && typeof mc === 'object') return mc;
+  }
+  return undefined;
+}
+
+function normalizeMetadataArray(raw: unknown): PlexRawMetadataEntry[] {
+  if (Array.isArray(raw)) return raw as PlexRawMetadataEntry[];
+  if (raw && typeof raw === 'object') return [raw as PlexRawMetadataEntry];
+  return [];
+}
 
 export interface PlexHttpResponse {
   ok: boolean;
@@ -724,6 +881,7 @@ export interface FetchPlexSectionPaginatedOptions {
   pageSize?: number;
   sort?: string;
   signal?: AbortSignal;
+  onProgress?: (info: { sectionTitle: string; page: number; loaded: number; total?: number }) => void;
 }
 
 export interface FetchPlexSectionPaginatedResult {
@@ -792,8 +950,12 @@ export async function fetchPlexSectionPaginated(
   let pagesFetched = 0;
   let revoked = false;
   let offline = false;
+  let includeGuidsFlag = true;
+  let activePageSize = pageSize;
 
-  while (pagesFetched < MAX_SAFETY_PAGES) {
+  // ZERO artificial page/item limit: terminates strictly on verified exhaustion,
+  // error, revocation, repeated-page loop guard, or non-advancing offset.
+  while (true) {
     if (signal?.aborted) {
       diagnostic.incomplete = true;
       diagnostic.status = 'incomplete';
@@ -801,20 +963,40 @@ export async function fetchPlexSectionPaginated(
       break;
     }
 
-    const params: Record<string, string | number> = {
-      'X-Plex-Container-Start': offset,
-      'X-Plex-Container-Size': pageSize,
-      includeGuids: 1,
-    };
-    if (classified.plexQueryType !== undefined) {
-      params.type = classified.plexQueryType;
-    }
-    if (opts.sort) {
-      params.sort = opts.sort;
-    }
+    let res: PlexHttpResponse = { ok: false, status: 0, error: 'Sin respuesta' };
+    for (let attempt = 0; attempt < MAX_PAGE_FETCH_RETRIES; attempt++) {
+      const params: Record<string, string | number> = {
+        'X-Plex-Container-Start': offset,
+        'X-Plex-Container-Size': activePageSize,
+      };
+      if (includeGuidsFlag) {
+        params.includeGuids = 1;
+      }
+      if (classified.plexQueryType !== undefined) {
+        params.type = classified.plexQueryType;
+      }
+      if (opts.sort) {
+        params.sort = opts.sort;
+      }
 
-    const url = buildPlexUrl(server.serverUrl, `/library/sections/${sectionKey}/all`, server.accessToken, params);
-    const res = await fetcher(url, 20000);
+      const url = buildPlexUrl(server.serverUrl, `/library/sections/${sectionKey}/all`, server.accessToken, params);
+      res = await fetcher(url, DEFAULT_PLEX_PAGE_TIMEOUT_MS);
+
+      if (res.ok || res.status === 401 || res.status === 403 || res.status === 404) {
+        break;
+      }
+      // On timeout/5xx on a large Plex server, retry without includeGuids=1 (avoids heavy PMS SQLite joins)
+      // and reduce page size if larger than 50 so every single page finishes cleanly.
+      const isRetryable = res.status === 0 || res.status === 408 || res.status === 429 || res.status >= 500;
+      if (!isRetryable || attempt === MAX_PAGE_FETCH_RETRIES - 1) {
+        break;
+      }
+      if (includeGuidsFlag) {
+        includeGuidsFlag = false;
+      } else if (activePageSize > 50) {
+        activePageSize = Math.max(50, Math.floor(activePageSize / 2));
+      }
+    }
 
     if (!res.ok) {
       if (res.status === 401 || res.status === 403) {
@@ -835,8 +1017,8 @@ export async function fetchPlexSectionPaginated(
       break;
     }
 
-    const container = (res.data as { MediaContainer?: Record<string, unknown> } | undefined)?.MediaContainer;
-    if (!container || typeof container !== 'object') {
+    const container = extractPlexContainer(res.data);
+    if (!container) {
       diagnostic.incomplete = true;
       diagnostic.status = 'incomplete';
       diagnostic.errors.push(`Respuesta truncada o sin MediaContainer en offset ${offset}.`);
@@ -846,9 +1028,14 @@ export async function fetchPlexSectionPaginated(
     pagesFetched += 1;
     diagnostic.pagesFetched = pagesFetched;
 
-    const rawMetadata = Array.isArray(container.Metadata)
-      ? (container.Metadata as PlexRawMetadataEntry[])
-      : [];
+    // Normalize both array and single-object Metadata (and Directory fallback for XML show listings)
+    const rawMetadata =
+      container.Metadata !== undefined
+        ? normalizeMetadataArray(container.Metadata)
+        : container.Directory !== undefined &&
+          normalizeMetadataArray(container.Directory).some((d) => d && d.ratingKey !== undefined)
+        ? normalizeMetadataArray(container.Directory)
+        : [];
     const receivedCount = rawMetadata.length;
 
     const totalSizeRaw = container.totalSize;
@@ -873,18 +1060,15 @@ export async function fetchPlexSectionPaginated(
     const reportedPageSize =
       typeof containerSizeRaw === 'number' && Number.isFinite(containerSizeRaw)
         ? containerSizeRaw
+        : typeof containerSizeRaw === 'string' && /^\d+$/.test(containerSizeRaw)
+        ? Number(containerSizeRaw)
         : undefined;
-    if (reportedPageSize !== undefined && reportedPageSize > receivedCount && receivedCount > 0) {
-      diagnostic.incomplete = true;
-      diagnostic.status = 'incomplete';
-      diagnostic.errors.push(
-        `Respuesta truncada en offset ${offset}: MediaContainer.size=${reportedPageSize} pero llegaron ${receivedCount} elementos.`
-      );
-      break;
-    }
 
     if (receivedCount === 0) {
-      if (lastReportedTotal !== undefined && offset < lastReportedTotal) {
+      if (
+        (lastReportedTotal !== undefined && offset < lastReportedTotal) ||
+        (reportedPageSize !== undefined && reportedPageSize > 0)
+      ) {
         if (emptyRetries < MAX_EMPTY_PAGE_RETRIES) {
           emptyRetries += 1;
           continue;
@@ -892,7 +1076,7 @@ export async function fetchPlexSectionPaginated(
         diagnostic.incomplete = true;
         diagnostic.status = 'incomplete';
         diagnostic.errors.push(
-          `Página vacía persistente en offset ${offset} antes de completar totalSize=${lastReportedTotal}.`
+          `Página vacía persistente en offset ${offset} antes de completar totalSize=${lastReportedTotal ?? reportedPageSize}.`
         );
         break;
       }
@@ -975,6 +1159,13 @@ export async function fetchPlexSectionPaginated(
       }
     }
 
+    opts.onProgress?.({
+      sectionTitle,
+      page: pagesFetched,
+      loaded: uniqueItemsByKey.size,
+      total: lastReportedTotal,
+    });
+
     // CRITICAL: Advance offset strictly by RAW received count before dedup/mapping!
     const nextOffset = offset + receivedCount;
     if (nextOffset <= offset) {
@@ -988,12 +1179,6 @@ export async function fetchPlexSectionPaginated(
     if (lastReportedTotal !== undefined && offset >= lastReportedTotal) {
       break;
     }
-  }
-
-  if (pagesFetched >= MAX_SAFETY_PAGES) {
-    diagnostic.incomplete = true;
-    diagnostic.status = 'incomplete';
-    diagnostic.errors.push(`Se alcanzó el límite de seguridad de ${MAX_SAFETY_PAGES} páginas.`);
   }
 
   const items = Array.from(uniqueItemsByKey.values());
@@ -1021,12 +1206,15 @@ export interface SyncPlexServerFullOptions {
   fetcher: PlexJsonFetcher;
   pageSize?: number;
   signal?: AbortSignal;
+  onProgress?: (info: { sectionTitle: string; page: number; loaded: number; total?: number }) => void;
 }
 
 export interface SyncPlexServerFullResult {
   report: PlexServerSyncReport;
   updatedLibraryPrefs: PlexServerLibraryPref[];
   committedBySection: Record<string, MediaItem[]>;
+  /** Partial items gathered before an incomplete sync; ONLY used when no prior valid cache exists for that section. */
+  partialBySection?: Record<string, MediaItem[]>;
   revokedSectionKeys: string[];
   unselectedSectionKeys: string[];
   serverRevoked: boolean;
@@ -1041,11 +1229,11 @@ export interface SyncPlexServerFullResult {
 export async function syncPlexServerFull(
   opts: SyncPlexServerFullOptions
 ): Promise<SyncPlexServerFullResult> {
-  const { server, fetcher, pageSize, signal } = opts;
+  const { server, fetcher, pageSize, signal, onProgress } = opts;
   const now = Date.now();
 
   const sectionsUrl = buildPlexUrl(server.serverUrl, '/library/sections', server.accessToken);
-  const secRes = await fetcher(sectionsUrl, 15000);
+  const secRes = await fetcher(sectionsUrl, 25000);
 
   if (!secRes.ok) {
     const serverRevoked = secRes.status === 401 || secRes.status === 403;
@@ -1116,14 +1304,15 @@ export async function syncPlexServerFull(
     };
   }
 
-  const rawDirs = ((secRes.data as { MediaContainer?: { Directory?: PlexRawDirectory[] } })?.MediaContainer?.Directory ||
-    []) as PlexRawDirectory[];
+  const sectionsContainer = extractPlexContainer(secRes.data);
+  const rawDirs = normalizeMetadataArray(sectionsContainer?.Directory) as PlexRawDirectory[];
 
   const updatedLibraryPrefs = mergePlexLibraryPrefs(rawDirs, server.libraryPrefs);
   const prefByKey = new Map(updatedLibraryPrefs.map((p) => [p.sectionKey, p]));
 
   const libraryDiagnostics: PlexLibraryDiagnostic[] = [];
   const committedBySection: Record<string, MediaItem[]> = {};
+  const partialBySection: Record<string, MediaItem[]> = {};
   const revokedSectionKeys: string[] = [];
   const unselectedSectionKeys: string[] = [];
   const serverErrors: string[] = [];
@@ -1205,6 +1394,7 @@ export async function syncPlexServerFull(
       fetcher,
       pageSize,
       signal,
+      onProgress,
     });
 
     libraryDiagnostics.push(res.diagnostic);
@@ -1218,6 +1408,9 @@ export async function syncPlexServerFull(
     } else if (res.complete) {
       committedBySection[key] = res.items;
     } else {
+      if (res.items.length > 0) {
+        partialBySection[key] = res.items;
+      }
       serverErrors.push(...res.diagnostic.errors);
     }
   }
@@ -1238,6 +1431,7 @@ export async function syncPlexServerFull(
     },
     updatedLibraryPrefs,
     committedBySection,
+    partialBySection,
     revokedSectionKeys,
     unselectedSectionKeys,
     serverRevoked: false,
@@ -1256,8 +1450,15 @@ export function reconcilePlexCatalogGeneration(
   existingCatalog: MediaItem[],
   syncResult: SyncPlexServerFullResult
 ): MediaItem[] {
-  const { report, committedBySection, revokedSectionKeys, unselectedSectionKeys, serverRevoked, serverOffline } =
-    syncResult;
+  const {
+    report,
+    committedBySection,
+    partialBySection,
+    revokedSectionKeys,
+    unselectedSectionKeys,
+    serverRevoked,
+    serverOffline,
+  } = syncResult;
 
   const targetAccount = report.accountScope;
   const targetMachine = report.machineIdentifier;
@@ -1285,6 +1486,7 @@ export function reconcilePlexCatalogGeneration(
   const committedSections = new Set(Object.keys(committedBySection));
   const removeSections = new Set([...revokedSectionKeys, ...unselectedSectionKeys]);
   const validSectionKeys = new Set(report.libraries.map((l) => l.sectionKey));
+  const existingSectionsWithCache = new Set<string>();
 
   const preserved = existingCatalog.filter((item) => {
     if (!isTargetServerItem(item)) return true;
@@ -1295,12 +1497,22 @@ export function reconcilePlexCatalogGeneration(
     if (removeSections.has(secKey)) return false;
     if (committedSections.has(secKey)) return false;
     if (!validSectionKeys.has(secKey)) return false;
+    existingSectionsWithCache.add(secKey);
     return true;
   });
 
   const newlyCommitted: MediaItem[] = [];
   for (const secItems of Object.values(committedBySection)) {
     newlyCommitted.push(...secItems);
+  }
+  // If a section had ZERO prior cached items (first sync) and failed midway after fetching items,
+  // keep those items so the user isn't left with an empty library while preserving prior cache whenever it exists.
+  if (partialBySection) {
+    for (const [secKey, partialItems] of Object.entries(partialBySection)) {
+      if (!committedSections.has(secKey) && !existingSectionsWithCache.has(secKey) && partialItems.length > 0) {
+        newlyCommitted.push(...partialItems);
+      }
+    }
   }
 
   return [...preserved, ...newlyCommitted];
@@ -1327,10 +1539,10 @@ export async function fetchPlexItemDetails(
   const url = buildPlexUrl(params.serverUrl, `/library/metadata/${params.ratingKey}`, params.accessToken, {
     includeGuids: 1,
   });
-  const res = await fetcher(url, 15000);
+  const res = await fetcher(url, 20000);
   if (!res.ok || !res.data) return null;
-  const meta = ((res.data as { MediaContainer?: { Metadata?: PlexRawMetadataEntry[] } })?.MediaContainer?.Metadata ||
-    [])[0];
+  const mc = extractPlexContainer(res.data);
+  const meta = normalizeMetadataArray(mc?.Metadata)[0];
   if (!meta) return null;
 
   const mapped = mapPlexMetadataEntry(meta, {
@@ -1381,7 +1593,10 @@ export async function fetchPlexSeriesEpisodes(
   let pages = 0;
   let totalSize: number | undefined;
 
-  while (pages < MAX_SAFETY_PAGES) {
+  const seenEpisodePageFingerprints = new Set<string>();
+
+  // ZERO artificial page cap for series episodes (handles 1,000+ episode anime/soaps cleanly)
+  while (true) {
     const url = buildPlexUrl(
       cleanBase,
       `/library/metadata/${params.seriesRatingKey}/allLeaves`,
@@ -1392,7 +1607,7 @@ export async function fetchPlexSeriesEpisodes(
         includeGuids: 1,
       }
     );
-    const res = await fetcher(url, 18000);
+    const res = await fetcher(url, DEFAULT_PLEX_PAGE_TIMEOUT_MS);
     if (!res.ok) {
       return {
         episodes,
@@ -1408,14 +1623,18 @@ export async function fetchPlexSeriesEpisodes(
       };
     }
 
-    const container = (res.data as { MediaContainer?: Record<string, unknown> })?.MediaContainer;
-    const rawEps = Array.isArray(container?.Metadata)
-      ? (container.Metadata as PlexRawMetadataEntry[])
-      : [];
+    const container = extractPlexContainer(res.data);
+    const rawEps = normalizeMetadataArray(container?.Metadata);
     if (typeof container?.totalSize === 'number') totalSize = container.totalSize;
+    else if (typeof container?.totalSize === 'string' && /^\d+$/.test(container.totalSize)) {
+      totalSize = Number(container.totalSize);
+    }
 
     pages += 1;
     if (rawEps.length === 0) break;
+    const fp = `${rawEps.length}:${String(rawEps[0]?.ratingKey ?? '')}:${String(rawEps[rawEps.length - 1]?.ratingKey ?? '')}`;
+    if (offset > 0 && seenEpisodePageFingerprints.has(fp)) break;
+    seenEpisodePageFingerprints.add(fp);
 
     for (const rawEp of rawEps) {
       if (!rawEp || rawEp.ratingKey === undefined || rawEp.ratingKey === null) continue;

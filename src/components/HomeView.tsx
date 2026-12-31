@@ -253,13 +253,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
     );
   }, [series, activeProfile.watchedEpisodeIds, matchesActiveFilters]);
 
-  // 5. Películas añadidas recientemente
+  // 5. Películas añadidas recientemente (sin tope artificial de 20 para tu catálogo)
   const recentMovies = useMemo(
     () =>
       filterHomeList(
         [...movies]
           .filter((m) => m.sources.length > 0)
-          .sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0))
+          .sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0)),
+        120
       ),
     [movies, filterHomeList]
   );
@@ -270,20 +271,23 @@ export const HomeView: React.FC<HomeViewProps> = ({
       filterHomeList(
         [...series]
           .filter((s) => s.sources.length > 0 || Boolean(s.xtreamSeriesMeta))
-          .sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0))
+          .sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0)),
+        120
       ),
     [series, filterHomeList]
   );
 
-  // 7. Novedades en Plex
-  const plexNew = useMemo(
+  // 7. Novedades en Plex (muestra hasta 150 en carrusel y acceso directo a la biblioteca completa sin límites)
+  const plexAllFiltered = useMemo(
     () =>
-      filterHomeList(
-        allMedia
-          .filter((m) => m.sources.some((s) => s.sourceType === 'plex'))
-          .sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0))
-      ),
-    [allMedia, filterHomeList]
+      allMedia
+        .filter((m) => m.sources.some((s) => s.sourceType === 'plex') && matchesActiveFilters(m))
+        .sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0)),
+    [allMedia, matchesActiveFilters]
+  );
+  const plexNew = useMemo(
+    () => filterHomeList(plexAllFiltered, 150),
+    [plexAllFiltered, filterHomeList]
   );
 
   // 8. Novedades en IPTV
@@ -294,7 +298,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
           .filter(
             (m) => m.sources.some((s) => s.sourceType === 'iptv') || Boolean(m.xtreamSeriesMeta)
           )
-          .sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0))
+          .sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0)),
+        120
       ),
     [allMedia, filterHomeList]
   );
@@ -558,8 +563,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <MediaRow
           key="plex_new"
           title="Novedades en Plex"
+          subtitle={`${plexAllFiltered.length.toLocaleString('es-ES')} títulos en tu catálogo Plex`}
           items={plexNew}
-          actionLabel={onOpenPlexFullLibrary ? 'Biblioteca completa' : undefined}
+          actionLabel={
+            onOpenPlexFullLibrary
+              ? `Ver todos (${plexAllFiltered.length.toLocaleString('es-ES')})`
+              : undefined
+          }
           onActionClick={
             onOpenPlexFullLibrary
               ? () => onOpenPlexFullLibrary(contentFilter === 'series' ? 'series' : 'movie')

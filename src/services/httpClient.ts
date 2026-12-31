@@ -71,11 +71,19 @@ export async function smartHttpRequest<T = string>(
       }
 
       if (responseType === 'json') {
-        const parsed =
-          typeof capRes.data === 'string'
-            ? (JSON.parse(capRes.data) as T)
-            : (capRes.data as T);
-        return { ok, status: capRes.status, headers, data: parsed };
+        if (typeof capRes.data === 'string') {
+          const trimmed = capRes.data.trim();
+          if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+            try {
+              return { ok, status: capRes.status, headers, data: JSON.parse(trimmed) as T };
+            } catch {
+              return { ok, status: capRes.status, headers, data: trimmed as unknown as T };
+            }
+          }
+          // Preserve raw XML/text body (e.g. Plex XML fallback) without crashing JSON.parse
+          return { ok, status: capRes.status, headers, data: (trimmed || null) as unknown as T };
+        }
+        return { ok, status: capRes.status, headers, data: capRes.data as T };
       }
 
       const textData = typeof capRes.data === 'string' ? capRes.data : JSON.stringify(capRes.data ?? '');
@@ -136,8 +144,16 @@ export async function smartHttpRequest<T = string>(
     }
 
     if (responseType === 'json') {
-      const json = (await res.json()) as T;
-      return { ok: true, status: res.status, headers, data: json };
+      const rawText = await res.text();
+      const trimmed = rawText.trim();
+      if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+        try {
+          return { ok: true, status: res.status, headers, data: JSON.parse(trimmed) as T };
+        } catch {
+          return { ok: true, status: res.status, headers, data: trimmed as unknown as T };
+        }
+      }
+      return { ok: true, status: res.status, headers, data: (trimmed || null) as unknown as T };
     }
 
     if (options.maxBytes) {

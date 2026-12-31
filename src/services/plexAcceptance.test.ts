@@ -672,4 +672,163 @@ describe('Pruebas de Aceptación Plex y Catálogo (1–6)', () => {
     assert.equal(catalog.length, 1);
     assert.equal(catalog[0].id, 'iptv-keep-1');
   });
+
+  it('7. Sin límite de páginas (>550 páginas), respaldo XML/objeto único, reintento sin includeGuids y preservación de metadatos Plex al unificar', async () => {
+    const server = makeServer();
+    const section = { key: '10', title: 'Catálogo Masivo', type: 'movie' as const };
+
+    // 7A. 560 pages of 2 items = 1120 movies -> MUST NOT stop at old 500-page safety cap!
+    const totalItems = 1120;
+    const hugeFetcher: PlexJsonFetcher = async (url) => {
+      const parsed = new URL(url);
+      const start = Number(parsed.searchParams.get('X-Plex-Container-Start') || '0');
+      const size = Number(parsed.searchParams.get('X-Plex-Container-Size') || '2');
+      const slice: Record<string, unknown>[] = [];
+      for (let i = start; i < Math.min(start + size, totalItems); i++) {
+        slice.push(makeRawMovie(i + 1));
+      }
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          MediaContainer: {
+            offset: start,
+            size: slice.length,
+            totalSize: totalItems,
+            Metadata: slice,
+          },
+        },
+      };
+    };
+
+    const hugeResult = await fetchPlexSectionPaginated({
+      server,
+      section,
+      fetcher: hugeFetcher,
+      pageSize: 2,
+    });
+    assert.equal(hugeResult.diagnostic.status, 'ok');
+    assert.equal(hugeResult.items.length, totalItems, 'No debe haber ningún límite artificial de páginas ni de elementos');
+    assert.equal(hugeResult.items[totalItems - 1].title, `Película Plex #${totalItems}`);
+
+    // 7B. XML MediaContainer response + single-object Metadata on last page + transient 504 retry dropping includeGuids=1
+    let sawFallbackWithoutGuids = false;
+    let page1Attempts = 0;
+    const xmlAndRetryFetcher: PlexJsonFetcher = async (url) => {
+      const parsed = new URL(url);
+      const start = Number(parsed.searchParams.get('X-Plex-Container-Start') || '0');
+      if (start === 0) {
+        // Return XML MediaContainer string instead of JSON
+        return {
+          ok: true,
+          status: 200,
+          data: `<?xml version="1.0" encoding="UTF-8"?>
+<MediaContainer size="2" totalSize="3" offset="0">
+  <Video ratingKey="901" key="/library/metadata/901" type="movie" title="Película XML Uno" year="2023" duration="6000000">
+    <Media id="m901" videoResolution="1080"><Part id="p901" key="/library/parts/901/file.mkv" container="mkv"><Stream streamType="2" languageCode="spa" displayTitle="Castellano (España)" /></Part></Media>
+  </Video>
+  <Video ratingKey="902" key="/library/metadata/902" type="movie" title="Película XML Dos" year="2024" duration="6200000">
+    <Media id="m902" videoResolution="4k"><Part id="p902" key="/library/parts/902/file.mkv" container="mkv" /></Media>
+  </Video>
+</MediaContainer>`,
+        };
+      }
+      page1Attempts++;
+      if (page1Attempts === 1) {
+        return { ok: false, status: 504, error: 'Gateway Timeout' };
+      }
+      if (!parsed.searchParams.has('includeGuids')) {
+        sawFallbackWithoutGuids = true;
+      }
+      // Return Metadata as a SINGLE OBJECT (not array) as some Plex proxies serialize 1-item pages
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          MediaContainer: {
+            offset: 2,
+            size: 1,
+            totalSize: 3,
+            Metadata: makeRawMovie(903),
+          },
+        },
+      };
+    };
+
+    const xmlRes = await fetchPlexSectionPaginated({
+      server,
+      section,
+      fetcher: xmlAndRetryFetcher,
+      pageSize: 2,
+    });
+    assert.equal(xmlRes.diagnostic.status, 'ok');
+    assert.equal(xmlRes.items.length, 3, 'Debe recuperar los 2 ítems XML y el ítem único tras reintento');
+    assert.equal(sawFallbackWithoutGuids, true, 'En timeout debe reintentar sin includeGuids=1');
+    assert.equal(xmlRes.items[0].title, 'Película XML Uno');
+    assert.equal(xmlRes.items[2].title, 'Película Plex #903');
+
+    // 7C. Unifying IPTV + Plex series MUST preserve plexSeriesMeta & plexCompositeKey
+    const iptvSeries: MediaItem = {
+      id: 'iptv-show-1',
+      kind: 'series',
+      title: 'Severance',
+      year: 2022,
+      imdbId: 'tt11280740',
+      durationMinutes: 50,
+      rating: 8.7,
+      popularity: 90,
+      genres: ['Drama'],
+      synopsis: 'Sinopsis IPTV',
+      cast: [],
+      ageRating: '+16',
+      isKidsFriendly: false,
+      ambientColor: '#141821',
+      artworkPalette: { from: '#141821', via: '#202632', to: '#090B10', accent: '#8CCAFF', motif: 'cinema' },
+      addedAt: Date.now(),
+      sources: [
+        {
+          id: 'iptv-s1',
+          sourceId: 'iptv-main',
+          sourceType: 'iptv',
+          serverName: 'IPTV',
+          url: 'https://iptv.example.invalid/s1.m3u8',
+          format: 'hls',
+          quality: '1080p',
+        },
+      ],
+    };
+    const plexSeries: MediaItem = {
+      ...iptvSeries,
+      id: 'plex-show-1',
+      plexCompositeKey: 'default::primary::machine-alpha::777',
+      plexMachineId: 'machine-alpha',
+      plexRatingKey: '777',
+      plexSectionKey: '2',
+      plexSectionTitle: 'Series',
+      plexSeriesMeta: {
+        serverUrl: 'https://plex.example.invalid',
+        plexToken: 'TOKEN',
+        sourceId: 'plex-main',
+        ratingKey: '777',
+        serverName: 'Plex Casa',
+        machineId: 'machine-alpha',
+      },
+      sources: [
+        {
+          id: 'plex-s1',
+          sourceId: 'plex-main',
+          sourceType: 'plex',
+          serverName: 'Plex Casa',
+          url: 'https://plex.example.invalid/library/metadata/777',
+          format: 'mp4',
+          quality: '4K',
+        },
+      ],
+    };
+    const unifiedShows = unifyCatalogWithMatchingEngine([iptvSeries, plexSeries]);
+    assert.equal(unifiedShows.length, 1);
+    assert.equal(unifiedShows[0].plexSeriesMeta?.ratingKey, '777');
+    assert.equal(unifiedShows[0].plexCompositeKey, 'default::primary::machine-alpha::777');
+  });
 });
+

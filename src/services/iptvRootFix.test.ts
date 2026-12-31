@@ -14,7 +14,11 @@ import {
   rewriteHlsManifestForProxy,
   validateProxyTargetUrl,
 } from '../../server/iptvProxy';
-import { classifyIptvFetchError } from './iptvFetcher';
+import {
+  classifyIptvFetchError,
+  isDomainParkingHtml,
+  redactUrlCredentials,
+} from './iptvFetcher';
 import {
   cleanIptvUrl,
   executeNativeCapacitorGet,
@@ -633,3 +637,101 @@ test('buildXtreamCategoryMap resolves numeric Xtream category_id values to real 
   assert.equal(map.get('27'), 'ES | Cine 4K');
   assert.equal(map.size, 2);
 });
+
+test('executeNativeCapacitorGet rotates User-Agent on HTML decoy and falls back from output=ts to output=m3u8', async () => {
+  // 1) Server returns HTML decoy on UA #1 (VLC), real M3U on UA #2 (IPTVSmartersPro)
+  const uasSeen: string[] = [];
+  const fakeDecoyByUa = async (opts: HttpOptions): Promise<HttpResponse> => {
+    const ua = opts.headers?.['User-Agent'] || '';
+    uasSeen.push(ua);
+    if (uasSeen.length === 1) {
+      return {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+        url: opts.url,
+        data: '<html><body>Access check</body></html>',
+      };
+    }
+    return {
+      status: 200,
+      headers: { 'content-type': 'audio/x-mpegurl' },
+      url: opts.url,
+      data: '#EXTM3U\n#EXTINF:-1,La 1 HD\nhttp://tv.example/live/1.m3u8',
+    };
+  };
+
+  const uaRecovered = await executeNativeCapacitorGet(
+    'http://panel.example/list.m3u',
+    { kind: 'm3u' },
+    fakeDecoyByUa,
+    'android'
+  );
+  assert.equal(uaRecovered.ok, true);
+  assert.deepEqual(uasSeen, ['VLC/3.0.20 LibVLC/3.0.20', 'IPTVSmartersPro']);
+
+  // 2) Xtream get.php?...&output=ts returns HTML on all UAs, but output=m3u8 succeeds!
+  const urlsSeen: string[] = [];
+  const fakeOutputFallback = async (opts: HttpOptions): Promise<HttpResponse> => {
+    urlsSeen.push(opts.url);
+    if (opts.url.includes('output=m3u8')) {
+      return {
+        status: 200,
+        headers: {},
+        url: opts.url,
+        data: '#EXTM3U\n#EXTINF:-1,Antena 3\nhttp://panel.example/live/u/p/2.m3u8',
+      };
+    }
+    return {
+      status: 200,
+      headers: { 'content-type': 'text/html' },
+      url: opts.url,
+      data: '<html><body>Invalid output format</body></html>',
+    };
+  };
+
+  const outputRecovered = await executeNativeCapacitorGet(
+    'http://panel.example:8080/get.php?username=u1&password=p1&type=m3u_plus&output=ts',
+    { kind: 'm3u' },
+    fakeOutputFallback,
+    'android'
+  );
+  assert.equal(outputRecovered.ok, true);
+  assert.ok(urlsSeen.some((u) => u.includes('output=m3u8')));
+});
+
+test('domain-parking HTML (AboveDomains forsale.min.js) fails fast with clear diagnosis and redacts credentials', async () => {
+  const parkedHtml =
+    '<html> <head ><script async="" src="https://assets.abovedomains.com/javascript/forsale.min.js?d=best-supo.org"></script></head></html>';
+  assert.equal(isDomainParkingHtml(parkedHtml), true);
+
+  let callCount = 0;
+  const fakeParked = async (opts: HttpOptions): Promise<HttpResponse> => {
+    callCount++;
+    return {
+      status: 200,
+      headers: { 'content-type': 'text/html' },
+      url: opts.url,
+      data: parkedHtml,
+    };
+  };
+
+  const secretUrl =
+    'http://best-supo.org/get.php?username=mySecretUser123&password=mySecretPass456&type=m3u_plus&output=ts';
+  const result = await executeNativeCapacitorGet(secretUrl, { kind: 'm3u' }, fakeParked, 'android');
+
+  assert.equal(result.ok, false);
+  assert.equal(callCount, 1, 'Dominio aparcado debe fallar rápido sin reintentos inútiles');
+  assert.equal(result.diagnostic?.cause, 'html_response');
+  assert.match(result.diagnostic?.title || '', /caducado o aparcado en venta/i);
+  assert.match(result.diagnostic?.detail || '', /puerto específico/i);
+
+  // Credentials MUST NEVER appear in diagnostic technical URLs or detail
+  const serialized = JSON.stringify(result.diagnostic);
+  assert.ok(!serialized.includes('mySecretUser123'), 'El usuario nunca debe aparecer en el diagnóstico');
+  assert.ok(!serialized.includes('mySecretPass456'), 'La contraseña nunca debe aparecer en el diagnóstico');
+  assert.equal(
+    redactUrlCredentials(secretUrl),
+    'http://best-supo.org/get.php?username=***&password=***&type=m3u_plus&output=ts'
+  );
+});
+

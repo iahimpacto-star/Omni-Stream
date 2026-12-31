@@ -403,13 +403,28 @@ export async function syncPlexSource(
     };
   }
 
-  const plexFetcher: PlexJsonFetcher = async (rawUrl, timeoutMs = 18_000) => {
+  const plexFetcher: PlexJsonFetcher = async (rawUrl, timeoutMs = 45_000) => {
     const proxied = buildSafeProxiedUrl(rawUrl, corsProxyUrl, { hasCredentials: true });
     if (proxied.blockedReason) {
       return { ok: false, status: 403, error: proxied.blockedReason };
     }
+    const reqHeaders: Record<string, string> = {
+      Accept: 'application/json',
+      'X-Plex-Product': 'OmniStream',
+      'X-Plex-Version': '1.0.0',
+      'X-Plex-Token': source.plexToken || '',
+    };
+    try {
+      const parsed = new URL(rawUrl);
+      const start = parsed.searchParams.get('X-Plex-Container-Start');
+      const size = parsed.searchParams.get('X-Plex-Container-Size');
+      if (start !== null) reqHeaders['X-Plex-Container-Start'] = start;
+      if (size !== null) reqHeaders['X-Plex-Container-Size'] = size;
+    } catch {
+      // ignore
+    }
     const res = await smartFetchJson<unknown>(proxied.url, {
-      headers: { Accept: 'application/json' },
+      headers: reqHeaders,
       timeoutMs,
     });
     return {
@@ -436,6 +451,7 @@ export async function syncPlexSource(
         libraryPrefs: source.plexLibraries,
       },
       fetcher: plexFetcher,
+      pageSize: 200,
     });
 
     if (syncResult.serverOffline) {
@@ -465,6 +481,13 @@ export async function syncPlexSource(
     const media: MediaItem[] = [];
     for (const secItems of Object.values(syncResult.committedBySection)) {
       media.push(...secItems);
+    }
+    if (syncResult.partialBySection) {
+      for (const [secKey, partialItems] of Object.entries(syncResult.partialBySection)) {
+        if (!syncResult.committedBySection[secKey]) {
+          media.push(...partialItems);
+        }
+      }
     }
 
     const activeSections = syncResult.report.libraries.filter((l) => l.selected).length;

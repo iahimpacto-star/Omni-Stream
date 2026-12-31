@@ -53,11 +53,74 @@ export function isHttpUrl(url: string): boolean {
   return /^http:\/\//i.test((url || '').trim());
 }
 
+const SENSITIVE_QUERY_PARAM_RE =
+  /([?&](?:password|pass|pwd|username|user|token|auth|key|apikey|api_key|x-plex-token|secret|session)=)([^&#\s"'<>]*)/gi;
+const BASIC_AUTH_URL_RE = /(https?:\/\/)([^/@\s:]+):([^/@\s]+)@/gi;
+
+/**
+ * Redacts credentials (username, password, token, basic-auth) from URLs while keeping
+ * protocol, hostname, port, path, and non-sensitive query params intact for diagnostics.
+ */
+export function redactUrlCredentials(rawUrl: string): string {
+  const value = String(rawUrl || '');
+  if (!value) return '';
+  return value
+    .replace(BASIC_AUTH_URL_RE, '$1***:***@')
+    .replace(SENSITIVE_QUERY_PARAM_RE, '$1***');
+}
+
+/**
+ * Redacts any credentials embedded inside arbitrary error messages or URLs.
+ */
+export function redactSensitiveIptvText(text: string): string {
+  const value = String(text || '');
+  if (!value) return '';
+  return redactUrlCredentials(value);
+}
+
+const DOMAIN_PARKING_PATTERNS: RegExp[] = [
+  /abovedomains\.com/i,
+  /forsale\.min\.js/i,
+  /sedoparking\.com/i,
+  /parkingcrew\.net/i,
+  /bodis\.com/i,
+  /hugedomains\.com/i,
+  /afternic\.com/i,
+  /dan\.com\/buy-domain/i,
+  /godaddy\.com\/domainsearch/i,
+  /parked[-_ ]?(?:domain|content)/i,
+  /domain\s+(?:is|may\s+be)\s+for\s+sale/i,
+  /buy\s+this\s+domain/i,
+  /este\s+dominio\s+est[aá]\s+en\s+venta/i,
+];
+
+/**
+ * Detects HTML pages served by domain-parking / domain-for-sale networks (e.g. AboveDomains,
+ * Sedo, Afternic, Dan.com, GoDaddy parking) instead of an active IPTV server.
+ */
+export function isDomainParkingHtml(htmlOrPreview: string): boolean {
+  const sample = String(htmlOrPreview || '');
+  if (!sample) return false;
+  return DOMAIN_PARKING_PATTERNS.some((re) => re.test(sample));
+}
+
+function extractHostAndPortInfo(rawUrl: string): { hostLabel: string; hasExplicitPort: boolean } {
+  try {
+    const parsed = new URL(rawUrl);
+    return {
+      hostLabel: parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname,
+      hasExplicitPort: Boolean(parsed.port),
+    };
+  } catch {
+    return { hostLabel: '', hasExplicitPort: false };
+  }
+}
+
 /**
  * Pure diagnostic classifier turning raw HTTP/transport failures into clear, actionable Spanish messages.
  * CRITICAL RULE: When `isNativePlatform` is `true` (Android / Google TV APK), CORS does NOT exist in
  * `CapacitorHttp`; this classifier will NEVER emit "Bloqueo CORS" or "Mixed Content" on native Android
- * and always surfaces the real native error, HTTP status, and final URL.
+ * and always surfaces the real native error, HTTP status, and final URL (with credentials redacted).
  */
 export function classifyIptvFetchError(params: {
   url: string;
@@ -95,28 +158,52 @@ export function classifyIptvFetchError(params: {
   } = params;
 
   const isHttpTarget = isHttpUrl(url);
-  const lowerErr = rawError.toLowerCase();
+  const safeInitialUrl = redactUrlCredentials(url);
+  const safeFinalUrl = redactUrlCredentials(finalUrl || url);
+  const safeRawError = redactSensitiveIptvText(rawError);
+  const safePreview = responsePreview ? redactSensitiveIptvText(responsePreview) : undefined;
+  const lowerErr = safeRawError.toLowerCase();
 
   const technical: IptvTechnicalDetail = {
     platform,
     isNativePlatform,
     transportUsed,
-    initialUrl: url,
-    finalUrl: finalUrl || url,
+    initialUrl: safeInitialUrl,
+    finalUrl: safeFinalUrl,
     redirectCount,
     httpStatus: status,
-    errorMessage: rawError || (status ? `HTTP ${status}` : 'Sin respuesta del servidor'),
+    errorMessage: safeRawError || (status ? `HTTP ${status}` : 'Sin respuesta del servidor'),
     userAgentUsed,
-    responsePreview,
+    responsePreview: safePreview,
   };
 
   if (code === 'HTML_RESPONSE') {
+    const combinedHtml = `${safePreview || ''} ${safeRawError || ''}`;
+    if (isDomainParkingHtml(combinedHtml)) {
+      const { hostLabel, hasExplicitPort } = extractHostAndPortInfo(finalUrl || url);
+      const portHint = hasExplicitPort
+        ? ''
+        : ' También comprueba si tu proveedor requiere un puerto específico en la dirección (por ejemplo :8080, :8000 o :2095).';
+      return {
+        cause: 'html_response',
+        title: hostLabel
+          ? `El dominio IPTV (${hostLabel}) está caducado o aparcado en venta`
+          : 'El dominio IPTV está caducado o aparcado en venta',
+        detail:
+          `El servidor${hostLabel ? ` «${hostLabel}»` : ''} devolvió una página de dominio aparcado/en venta en lugar de una lista M3U. Esto ocurre cuando el proveedor IPTV ha cambiado de dominio, el dominio ha caducado o hay un error tipográfico en la dirección.${portHint} Pide a tu proveedor la URL/dominio actualizado o importa el archivo .m3u local.${safePreview ? ` Inicio de respuesta: «${safePreview}»` : ''}`,
+        httpStatus: status || 200,
+        suggestLocalFileUpload: true,
+        usedProxy,
+        technical,
+      };
+    }
+
     return {
       cause: 'html_response',
       title: 'La URL devolvió una página HTML en lugar de una lista M3U',
-      detail: responsePreview
-        ? `El servidor respondió con HTML (posible bloqueo Cloudflare, enlace caducado o página de error). Inicio de respuesta: «${responsePreview}»`
-        : rawError ||
+      detail: safePreview
+        ? `El servidor respondió con HTML (posible bloqueo Cloudflare, enlace caducado o página de error). Inicio de respuesta: «${safePreview}»`
+        : safeRawError ||
           'El servidor devolvió una página HTML en lugar de contenido #EXTM3U/#EXTINF.',
       httpStatus: status || 200,
       suggestLocalFileUpload: true,
@@ -130,7 +217,7 @@ export function classifyIptvFetchError(params: {
       cause: 'ssrf_blocked',
       title: 'Dirección local o privada bloqueada por seguridad',
       detail:
-        rawError ||
+        safeRawError ||
         'El proxy no puede acceder a direcciones locales/privadas (localhost, 192.168.x.x, 10.x.x.x). Si tu lista está en tu red doméstica, impórtala como archivo .m3u o usa la APK Android en tu red local.',
       httpStatus: 403,
       suggestLocalFileUpload: true,
@@ -144,7 +231,7 @@ export function classifyIptvFetchError(params: {
       cause: 'size_exceeded',
       title: 'Archivo demasiado grande',
       detail:
-        rawError ||
+        safeRawError ||
         'La lista supera el tamaño máximo seguro (40 MB para M3U / 50 MB para XMLTV). Filtra grupos en tu proveedor o importa una lista reducida.',
       httpStatus: 413,
       suggestLocalFileUpload: true,
@@ -158,7 +245,7 @@ export function classifyIptvFetchError(params: {
       cause: 'timeout',
       title: 'Tiempo de espera agotado',
       detail: isNativePlatform
-        ? `El servidor IPTV no respondió a tiempo desde Android (${rawError || 'timeout'}). Comprueba la URL o sube el archivo .m3u local.`
+        ? `El servidor IPTV no respondió a tiempo desde Android (${safeRawError || 'timeout'}). Comprueba la URL o sube el archivo .m3u local.`
         : 'El servidor IPTV tardó demasiado en responder. Comprueba que la URL esté activa o descarga el archivo .m3u en tu dispositivo y súbelo directamente.',
       httpStatus: status || 504,
       suggestLocalFileUpload: true,
@@ -206,7 +293,7 @@ export function classifyIptvFetchError(params: {
         ? `Tu proveedor (${hostLabel}) bloquea conexiones desde servidores en la nube`
         : 'Tu proveedor IPTV bloquea conexiones desde servidores en la nube',
       detail:
-        rawError ||
+        safeRawError ||
         'El servidor IPTV está activo, pero rechaza conexiones desde proxies en la nube (bloqueo anti-datacenter). En TiviMate funciona porque usa directamente la IP de tu móvil. Usa los 2 pasos de abajo para importar el archivo .m3u con tu móvil o instala el APK nativo de Android.',
       httpStatus: status || 502,
       suggestLocalFileUpload: true,
@@ -220,7 +307,7 @@ export function classifyIptvFetchError(params: {
       cause: 'cloud_ip_blocked',
       title: 'Acceso rechazado por el proveedor IPTV (HTTP 403)',
       detail: isNativePlatform
-        ? `El servidor IPTV rechazó la descarga directa en Android con HTTP 403 tras probar varios User-Agent.${rawError ? ` Detalle: ${rawError}` : ''}`
+        ? `El servidor IPTV rechazó la descarga directa en Android con HTTP 403 tras probar varios User-Agent.${safeRawError ? ` Detalle: ${safeRawError}` : ''}`
         : usedProxy
         ? 'Muchos proveedores IPTV bloquean las descargas desde IPs de servidores en la nube. Usa el botón inferior para subir el archivo .m3u descargado en tu equipo o utiliza la APK Android/Google TV desde tu IP doméstica.'
         : 'El proveedor devolvió HTTP 403 (acceso denegado o bloqueo de User-Agent/IP). Descarga el archivo .m3u en tu equipo y súbelo directamente abajo.',
@@ -244,9 +331,9 @@ export function classifyIptvFetchError(params: {
           ? `El servidor IPTV rechazó la conexión del proxy (HTTP ${status})`
           : `Error interno del servidor IPTV (HTTP ${status})`,
       detail: isNativePlatform
-        ? `El servidor IPTV respondió con HTTP ${status} en ${finalUrl || url}.${rawError ? ` Detalle: ${rawError}` : ''}`
-        : rawError
-        ? `${rawError} Si estás usando la app web/PWA, descarga el archivo .m3u directamente con tu móvil abajo y súbelo al instante.`
+        ? `El servidor IPTV respondió con HTTP ${status} en ${safeFinalUrl}.${safeRawError ? ` Detalle: ${safeRawError}` : ''}`
+        : safeRawError
+        ? `${safeRawError} Si estás usando la app web/PWA, descarga el archivo .m3u directamente con tu móvil abajo y súbelo al instante.`
         : defaultWebDetail,
       httpStatus: status,
       suggestLocalFileUpload: true,
@@ -268,8 +355,8 @@ export function classifyIptvFetchError(params: {
         ? `Error HTTP ${status} desde Android (CapacitorHttp)`
         : 'Error de conexión nativa en Android (CapacitorHttp)',
       detail: isCleartextBlocked
-        ? `Android rechazó la conexión http:// (${rawError}). Verifica que el APK se haya compilado con usesCleartextTraffic="true" y network_security_config.xml.`
-        : `${rawError || 'Error nativo sin detalle adicional.'}${status > 0 ? ` (HTTP ${status})` : ''} · URL final: ${finalUrl || url}`,
+        ? `Android rechazó la conexión http:// (${safeRawError}). Verifica que el APK se haya compilado con usesCleartextTraffic="true" y network_security_config.xml.`
+        : `${safeRawError || 'Error nativo sin detalle adicional.'}${status > 0 ? ` (HTTP ${status})` : ''} · URL final: ${safeFinalUrl}`,
       httpStatus: status || undefined,
       suggestLocalFileUpload: true,
       usedProxy: false,
@@ -318,8 +405,8 @@ export function classifyIptvFetchError(params: {
     cause: 'network_error',
     title: 'No se pudo descargar la lista desde el servidor IPTV',
     detail:
-      rawError && !/failed to fetch/i.test(rawError)
-        ? rawError
+      safeRawError && !/failed to fetch/i.test(safeRawError)
+        ? safeRawError
         : 'El proveedor IPTV no respondió o bloqueó la conexión desde nube. Descarga el archivo .m3u en tu dispositivo y súbelo con el botón de abajo.',
     httpStatus: status || undefined,
     suggestLocalFileUpload: true,

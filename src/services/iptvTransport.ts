@@ -8,6 +8,7 @@ import {
 import { getAndroidRelayConfig } from '../utils/streamCandidates';
 import {
   classifyIptvFetchError,
+  isDomainParkingHtml,
   isHttpUrl,
   type IptvFetchDiagnostic,
 } from './iptvFetcher';
@@ -287,6 +288,36 @@ export function coerceCapacitorDataToText(data: unknown): string {
  * - Rotates `User-Agent` on HTTP 401/403/406 (`VLC/3.0.20 LibVLC/3.0.20`, `IPTVSmartersPro`, `Lavf/60.16.100`).
  * - Accepts optional `httpGetImpl` & `platformLabel` for deterministic unit testing in `node:test`.
  */
+function buildNativeM3uUrlCandidates(
+  rawUrl: string,
+  kind: 'm3u' | 'xmltv' | 'xtream_json'
+): string[] {
+  const candidates: string[] = [rawUrl];
+  if (kind !== 'm3u') return candidates;
+
+  try {
+    const parsed = new URL(rawUrl);
+    const isXtreamGetPhp = /\/get\.php$/i.test(parsed.pathname);
+    if (isXtreamGetPhp) {
+      const output = (parsed.searchParams.get('output') || '').toLowerCase();
+      if (output === 'ts' || output === 'mpegts') {
+        const m3u8Variant = new URL(rawUrl);
+        m3u8Variant.searchParams.set('output', 'm3u8');
+        candidates.push(m3u8Variant.toString());
+      }
+      if (parsed.protocol === 'http:' && !parsed.port) {
+        const httpsVariant = new URL(rawUrl);
+        httpsVariant.protocol = 'https:';
+        candidates.push(httpsVariant.toString());
+      }
+    }
+  } catch {
+    // Keep original URL only
+  }
+
+  return Array.from(new Set(candidates));
+}
+
 export async function executeNativeCapacitorGet(
   url: string,
   options: IptvTransportOptions = {},
@@ -298,107 +329,85 @@ export async function executeNativeCapacitorGet(
   const userAgents = Array.from(
     new Set([...(options.userAgent ? [options.userAgent] : []), ...NATIVE_IPTV_USER_AGENTS])
   );
+  const urlCandidates = buildNativeM3uUrlCandidates(url, kind);
 
   let lastStatus = 0;
   let lastError = '';
+  let lastErrorCode: string | undefined;
+  let lastResponsePreview: string | undefined;
   let lastFinalUrl = url;
   let lastRedirectCount = 0;
   let lastUaUsed = userAgents[0];
 
-  for (let uaIdx = 0; uaIdx < userAgents.length; uaIdx++) {
-    const ua = userAgents[uaIdx];
-    lastUaUsed = ua;
-    let currentUrl = url;
-    let redirectCount = 0;
-    let shouldRetryNextUa = false;
+  outer: for (let urlIdx = 0; urlIdx < urlCandidates.length; urlIdx++) {
+    const candidateUrl = urlCandidates[urlIdx];
 
-    options.onStatus?.(
-      uaIdx === 0
-        ? 'Descargando directamente desde Android (CapacitorHttp)...'
-        : `Reintentando con perfil de reproductor (${uaIdx + 1}/${userAgents.length})...`,
-      12 + uaIdx * 6
-    );
+    for (let uaIdx = 0; uaIdx < userAgents.length; uaIdx++) {
+      const ua = userAgents[uaIdx];
+      lastUaUsed = ua;
+      let currentUrl = candidateUrl;
+      let redirectCount = 0;
+      let shouldRetryNextUa = false;
+      let shouldTryNextUrlCandidate = false;
 
-    for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
-      lastFinalUrl = currentUrl;
-      lastRedirectCount = redirectCount;
+      options.onStatus?.(
+        urlIdx === 0 && uaIdx === 0
+          ? 'Descargando directamente desde Android (CapacitorHttp)...'
+          : urlIdx > 0
+          ? `Probando variante compatible de enlace (${urlIdx + 1}/${urlCandidates.length})...`
+          : `Reintentando con perfil de reproductor (${uaIdx + 1}/${userAgents.length})...`,
+        Math.min(40, 12 + uaIdx * 6 + urlIdx * 5)
+      );
 
-      try {
-        const res = await httpGetImpl({
-          url: currentUrl,
-          headers: {
-            'User-Agent': ua,
-            Accept: '*/*',
-          },
-          responseType: 'text',
-          disableRedirects: true,
-          connectTimeout: 25_000,
-          readTimeout: 120_000,
-        });
+      for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+        lastFinalUrl = currentUrl;
+        lastRedirectCount = redirectCount;
 
-        const status = Number(res.status) || 0;
-        lastStatus = status;
+        try {
+          const res = await httpGetImpl({
+            url: currentUrl,
+            headers: {
+              'User-Agent': ua,
+              Accept: '*/*',
+            },
+            responseType: 'text',
+            disableRedirects: true,
+            connectTimeout: 25_000,
+            readTimeout: 120_000,
+          });
 
-        // Handle HTTP <-> HTTPS (and relative) redirects manually while preserving User-Agent
-        if (REDIRECT_STATUSES.has(status)) {
-          const nextUrl = resolveRedirectUrl(res.headers, currentUrl);
-          if (!nextUrl) {
-            lastError = `El servidor devolvió redirección HTTP ${status} sin cabecera Location válida.`;
-            break;
-          }
-          if (hop === MAX_REDIRECT_HOPS) {
-            lastError = `Se superó el máximo de ${MAX_REDIRECT_HOPS} redirecciones (último destino: ${nextUrl}).`;
-            break;
-          }
-          currentUrl = nextUrl;
-          redirectCount++;
-          lastFinalUrl = currentUrl;
-          lastRedirectCount = redirectCount;
-          continue;
-        }
+          const status = Number(res.status) || 0;
+          lastStatus = status;
 
-        if (status >= 200 && status < 300) {
-          const text = coerceCapacitorDataToText(res.data);
-          const finalUrl = res.url || currentUrl;
-          lastFinalUrl = finalUrl;
-
-          const byteSize = estimateUtf8Bytes(text);
-          if (byteSize > maxBytes) {
-            return {
-              ok: false,
-              text: '',
-              httpStatus: 413,
-              usedProxy: false,
-              transportMode: 'capacitor-native',
-              finalUrl,
-              redirectCount,
-              userAgentUsed: ua,
-              diagnostic: classifyIptvFetchError({
-                url,
-                finalUrl,
-                status: 413,
-                code: 'SIZE_EXCEEDED',
-                rawError: `El archivo recibido (${(byteSize / (1024 * 1024)).toFixed(1)} MB) supera el límite seguro.`,
-                usedProxy: false,
-                isHttpsPage: false,
-                hasSupabaseSession: false,
-                supabaseConfigured: false,
-                isNativePlatform: true,
-                platform: platformLabel,
-                transportUsed: 'CapacitorHttp',
-                redirectCount,
-                userAgentUsed: ua,
-              }),
-            };
+          // Handle HTTP <-> HTTPS (and relative) redirects manually while preserving User-Agent
+          if (REDIRECT_STATUSES.has(status)) {
+            const nextUrl = resolveRedirectUrl(res.headers, currentUrl);
+            if (!nextUrl) {
+              lastError = `El servidor devolvió redirección HTTP ${status} sin cabecera Location válida.`;
+              break;
+            }
+            if (hop === MAX_REDIRECT_HOPS) {
+              lastError = `Se superó el máximo de ${MAX_REDIRECT_HOPS} redirecciones (último destino: ${nextUrl}).`;
+              break;
+            }
+            currentUrl = nextUrl;
+            redirectCount++;
+            lastFinalUrl = currentUrl;
+            lastRedirectCount = redirectCount;
+            continue;
           }
 
-          if (kind === 'm3u') {
-            const contentCheck = validateM3uTextContent(text);
-            if (!contentCheck.valid) {
+          if (status >= 200 && status < 300) {
+            const text = coerceCapacitorDataToText(res.data);
+            const finalUrl = res.url || currentUrl;
+            lastFinalUrl = finalUrl;
+
+            const byteSize = estimateUtf8Bytes(text);
+            if (byteSize > maxBytes) {
               return {
                 ok: false,
                 text: '',
-                httpStatus: status,
+                httpStatus: 413,
                 usedProxy: false,
                 transportMode: 'capacitor-native',
                 finalUrl,
@@ -407,9 +416,9 @@ export async function executeNativeCapacitorGet(
                 diagnostic: classifyIptvFetchError({
                   url,
                   finalUrl,
-                  status,
-                  code: contentCheck.isHtmlPage ? 'HTML_RESPONSE' : undefined,
-                  rawError: contentCheck.reason || 'El contenido no contiene #EXTM3U ni #EXTINF.',
+                  status: 413,
+                  code: 'SIZE_EXCEEDED',
+                  rawError: `El archivo recibido (${(byteSize / (1024 * 1024)).toFixed(1)} MB) supera el límite seguro.`,
                   usedProxy: false,
                   isHttpsPage: false,
                   hasSupabaseSession: false,
@@ -419,53 +428,84 @@ export async function executeNativeCapacitorGet(
                   transportUsed: 'CapacitorHttp',
                   redirectCount,
                   userAgentUsed: ua,
-                  responsePreview: contentCheck.preview,
                 }),
               };
             }
+
+            if (kind === 'm3u') {
+              const contentCheck = validateM3uTextContent(text);
+              if (!contentCheck.valid) {
+                lastErrorCode = contentCheck.isHtmlPage ? 'HTML_RESPONSE' : undefined;
+                lastError = contentCheck.reason || 'El contenido no contiene #EXTM3U ni #EXTINF.';
+                lastResponsePreview = contentCheck.preview;
+
+                // Domain-for-sale / parking pages come from DNS-level parking: fail fast with clear diagnosis.
+                if (contentCheck.isHtmlPage && isDomainParkingHtml(text)) {
+                  break outer;
+                }
+
+                // Many IPTV panels return an HTML decoy / UA-block page on VLC UA but serve real M3U on TiviMate/Smarters
+                // or on output=m3u8. Rotate remaining User-Agents and URL variants before failing!
+                if (uaIdx < userAgents.length - 1) {
+                  shouldRetryNextUa = true;
+                } else if (urlIdx < urlCandidates.length - 1) {
+                  shouldTryNextUrlCandidate = true;
+                }
+                break;
+              }
+            }
+
+            return {
+              ok: true,
+              text,
+              httpStatus: status,
+              usedProxy: false,
+              transportMode: 'capacitor-native',
+              finalUrl,
+              redirectCount,
+              userAgentUsed: ua,
+            };
           }
 
-          return {
-            ok: true,
-            text,
-            httpStatus: status,
-            usedProxy: false,
-            transportMode: 'capacitor-native',
-            finalUrl,
-            redirectCount,
-            userAgentUsed: ua,
-          };
-        }
+          // Non-2xx response
+          const errBodyPreview = extractResponsePreview(coerceCapacitorDataToText(res.data), 120);
+          lastErrorCode = undefined;
+          lastResponsePreview = errBodyPreview || undefined;
+          lastError = errBodyPreview
+            ? `HTTP ${status} — ${errBodyPreview}`
+            : `El servidor respondió HTTP ${status}`;
 
-        // Non-2xx response
-        const errBodyPreview = extractResponsePreview(coerceCapacitorDataToText(res.data), 120);
-        lastError = errBodyPreview
-          ? `HTTP ${status} — ${errBodyPreview}`
-          : `El servidor respondió HTTP ${status}`;
+          if (NATIVE_UA_RETRY_STATUSES.has(status) && uaIdx < userAgents.length - 1) {
+            shouldRetryNextUa = true;
+          } else if (NATIVE_UA_RETRY_STATUSES.has(status) && urlIdx < urlCandidates.length - 1) {
+            shouldTryNextUrlCandidate = true;
+          }
+          break;
+        } catch (err) {
+          lastErrorCode = undefined;
+          lastResponsePreview = undefined;
+          lastError =
+            err instanceof Error
+              ? err.message
+              : typeof err === 'string'
+              ? err
+              : JSON.stringify(err || 'Error desconocido en CapacitorHttp.get()');
+          if (
+            /reset|eof|unexpected end|broken pipe|socket closed/i.test(lastError) &&
+            uaIdx < userAgents.length - 1
+          ) {
+            shouldRetryNextUa = true;
+          }
+          break;
+        }
+      }
 
-        if (NATIVE_UA_RETRY_STATUSES.has(status) && uaIdx < userAgents.length - 1) {
-          shouldRetryNextUa = true;
-        }
-        break;
-      } catch (err) {
-        lastError =
-          err instanceof Error
-            ? err.message
-            : typeof err === 'string'
-            ? err
-            : JSON.stringify(err || 'Error desconocido en CapacitorHttp.get()');
-        if (
-          /reset|eof|unexpected end|broken pipe|socket closed/i.test(lastError) &&
-          uaIdx < userAgents.length - 1
-        ) {
-          shouldRetryNextUa = true;
-        }
+      if (shouldTryNextUrlCandidate) {
         break;
       }
-    }
-
-    if (!shouldRetryNextUa) {
-      break;
+      if (!shouldRetryNextUa) {
+        break outer;
+      }
     }
   }
 
@@ -482,6 +522,7 @@ export async function executeNativeCapacitorGet(
       url,
       finalUrl: lastFinalUrl,
       status: lastStatus,
+      code: lastErrorCode,
       rawError: lastError || `Error nativo en CapacitorHttp (HTTP ${lastStatus})`,
       usedProxy: false,
       isHttpsPage: false,
@@ -492,6 +533,7 @@ export async function executeNativeCapacitorGet(
       transportUsed: 'CapacitorHttp',
       redirectCount: lastRedirectCount,
       userAgentUsed: lastUaUsed,
+      responsePreview: lastResponsePreview,
     }),
   };
 }
@@ -612,6 +654,11 @@ async function fetchViaAndroidLocalRelay(
     if (kind === 'm3u') {
       const contentCheck = validateM3uTextContent(limited.text);
       if (!contentCheck.valid) {
+        // If relay got a non-parking HTML decoy (e.g. UA/output filter), fall back to CapacitorHttp
+        // so it can rotate User-Agents and output=m3u8 / https variants before failing.
+        if (contentCheck.isHtmlPage && !isDomainParkingHtml(limited.text)) {
+          return null;
+        }
         return {
           ok: false,
           text: '',
