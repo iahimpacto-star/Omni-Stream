@@ -1,6 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  CalendarClock,
+  AlertCircle,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -12,15 +12,11 @@ import {
 import { useMediaStore } from '../context/MediaStore';
 import type { MediaItem, StreamSource } from '../types/media';
 import { formatDurationMinutes } from '../utils/mediaParsers';
-import {
-  getCompactQualityBadge,
-  getReleaseState,
-  getSourceOriginShortName,
-} from '../utils/qualityRanker';
-import { MediaArtwork, SOURCE_TYPE_META } from './MediaArtwork';
+import { MediaArtwork } from './MediaArtwork';
 
 interface HeroBannerProps {
   items: MediaItem[];
+  focusedItem?: MediaItem | null;
   onPlay: (item: MediaItem, source?: StreamSource) => void;
   onOpenDetail: (item: MediaItem) => void;
   onAmbientChange?: (color: string) => void;
@@ -28,113 +24,111 @@ interface HeroBannerProps {
 
 export const HeroBanner: React.FC<HeroBannerProps> = ({
   items,
+  focusedItem,
   onPlay,
   onOpenDetail,
   onAmbientChange,
 }) => {
-  const { activeProfile, toggleWatchlist } = useMediaStore();
+  const { state, activeProfile, toggleWatchlist, decidePlaybackForMedia, getUnifiedProgress } = useMediaStore();
   const [index, setIndex] = useState(0);
-  const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
   const [hovered, setHovered] = useState(false);
-  const popoverRef = useRef<HTMLDivElement>(null);
 
   const slideCount = Math.min(items.length, 5);
   const safeIndex = slideCount ? index % slideCount : 0;
-  const activeItem = items[safeIndex];
+  const activeItem = focusedItem || items[safeIndex];
+  const lowPower = state.settings.performanceMode === 'performance';
 
+  // 220ms debounce before swapping high-res backdrop image during rapid carousel focus movement
+  const [debouncedBackdropItem, setDebouncedBackdropItem] = useState<MediaItem | undefined>(activeItem);
   useEffect(() => {
-    if (activeItem && onAmbientChange) {
-      onAmbientChange(activeItem.ambientColor);
+    if (!activeItem) return;
+    if (!focusedItem) {
+      setDebouncedBackdropItem(activeItem);
+      return;
     }
-  }, [activeItem, onAmbientChange]);
+    const timer = window.setTimeout(() => {
+      setDebouncedBackdropItem(activeItem);
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [activeItem, focusedItem]);
 
   useEffect(() => {
-    setSourceMenuOpen(false);
-  }, [safeIndex]);
+    if (debouncedBackdropItem && onAmbientChange) {
+      onAmbientChange(debouncedBackdropItem.ambientColor);
+    }
+  }, [debouncedBackdropItem, onAmbientChange]);
 
-  // Netflix/Disney+ style smooth 8s hero showcase rotation (pauses on hover or open menu)
+  // Subtle rotation ONLY when user isn't hovering a carousel item (never auto-plays video!)
   useEffect(() => {
-    if (slideCount <= 1 || hovered || sourceMenuOpen) return;
+    if (focusedItem || slideCount <= 1 || hovered || lowPower) return;
     const timer = window.setInterval(() => {
       setIndex((i) => (i + 1) % slideCount);
-    }, 8000);
+    }, 9000);
     return () => window.clearInterval(timer);
-  }, [slideCount, hovered, sourceMenuOpen]);
-
-  useEffect(() => {
-    const handleOutside = (e: MouseEvent) => {
-      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
-        setSourceMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
-  }, []);
+  }, [focusedItem, slideCount, hovered, lowPower]);
 
   if (!activeItem) {
     return (
       <section className="relative pt-28 pb-12 px-4 sm:px-8 max-w-[1440px] mx-auto">
-        <div className="rounded-2xl bg-[#121620] border border-white/[0.08] p-10 text-center">
-          <h1 className="font-display text-2xl font-bold text-white mb-2">Sin títulos visibles</h1>
+        <div className="rounded-2xl bg-[#101218] border border-white/[0.07] p-10 text-center">
+          <h1 className="font-display text-2xl font-bold text-white mb-2">
+            Conecta Plex, Stremio o IPTV
+          </h1>
           <p className="text-sm text-slate-400">
-            Revisa tu conexión o actualiza el catálogo en Fuentes y Ajustes para cargar el catálogo real.
+            Añade tus proveedores en Ajustes para unificar películas, series y televisión en directo en un solo catálogo.
           </p>
         </div>
       </section>
     );
   }
 
+  const backdropTarget = debouncedBackdropItem || activeItem;
+  const decision = decidePlaybackForMedia(activeItem);
+  const recommended = decision.recommended?.source;
   const inWatchlist = activeProfile.watchlistIds.includes(activeItem.id);
   const isWatched = activeProfile.watchedMediaIds.includes(activeItem.id);
-  const winningSource = activeItem.sources[0];
-  const hasPlayableSource = Boolean(winningSource);
-  const releaseState = getReleaseState(activeItem.releaseDate);
-  const progress = activeProfile.progress[activeItem.id];
+  const progress = getUnifiedProgress(activeItem);
   const hasProgress = Boolean(progress && !progress.completed && progress.currentTimeSec > 10);
-  const uniqueSources = Array.from(new Set(activeItem.sources.map((s) => SOURCE_TYPE_META[s.sourceType].label)));
 
   return (
     <section
       aria-label="Contenido destacado"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
-      className="relative w-full min-h-[540px] lg:min-h-[630px] flex items-end overflow-hidden"
+      className="relative w-full min-h-[480px] lg:min-h-[580px] flex items-end overflow-hidden bg-[#07080B]"
     >
-      {/* Full-bleed Backdrop */}
+      {/* Full-bleed panoramic artwork — Nuvio Modern Layout style (static debounced image, zero auto-video!) */}
       <div className="absolute inset-0">
         <MediaArtwork
-          src={activeItem.backdrop || activeItem.poster}
-          alt={activeItem.title}
-          title={activeItem.title}
-          palette={activeItem.artworkPalette}
+          src={backdropTarget.backdrop || backdropTarget.poster}
+          alt={backdropTarget.title}
+          title={backdropTarget.title}
+          palette={backdropTarget.artworkPalette}
           variant="backdrop"
           showTitleOnFallback={false}
-          className="transition-opacity duration-500"
+          className={lowPower ? '' : 'transition-opacity duration-500'}
         />
-        <div className="absolute inset-0 bg-gradient-to-t from-[#090B10] via-[#090B10]/65 to-[#090B10]/25" />
-        <div className="absolute inset-0 bg-gradient-to-r from-[#090B10]/95 via-[#090B10]/55 to-transparent" />
+        <div className="absolute inset-0 bg-gradient-to-t from-[#07080B] via-[#07080B]/60 to-[#07080B]/20" />
+        <div className="absolute inset-0 bg-gradient-to-r from-[#07080B]/95 via-[#07080B]/55 to-transparent" />
       </div>
 
-      {/* Content */}
-      <div className="relative z-10 w-full max-w-[1440px] mx-auto px-4 sm:px-8 pt-28 pb-10 lg:pb-14">
-        <div className="max-w-3xl">
-          {releaseState.isUpcoming && (
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-lg bg-amber-400/15 border border-amber-400/35 text-amber-200 text-xs font-semibold mb-3">
-              <CalendarClock className="w-3.5 h-3.5 text-amber-300" />
-              <span>{releaseState.countdownBanner}</span>
-            </div>
-          )}
-
-          {/* Unboxed clean metadata line */}
+      {/* Hero Content */}
+      <div className="relative z-10 w-full max-w-[1440px] mx-auto px-4 sm:px-8 pt-24 pb-8 lg:pb-12">
+        <div className="max-w-2xl">
+          {/* Clean metadata line */}
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs sm:text-sm font-medium text-slate-300 mb-3">
-            <span className="text-white font-semibold">
-              {activeItem.kind === 'series' ? 'Serie destacada' : 'Película destacada'}
+            <span className="text-white/90 font-semibold">
+              {activeItem.kind === 'series' ? 'Serie' : 'Película'}
             </span>
-            <span aria-hidden="true" className="text-slate-500">·</span>
-            <span className="font-mono tabular-nums">{activeItem.year}</span>
+            {activeItem.year > 1900 && (
+              <>
+                <span aria-hidden="true" className="text-slate-600">·</span>
+                <span className="font-mono tabular-nums">{activeItem.year}</span>
+              </>
+            )}
             {activeItem.durationMinutes > 0 && (
               <>
-                <span aria-hidden="true" className="text-slate-500">·</span>
+                <span aria-hidden="true" className="text-slate-600">·</span>
                 <span className="font-mono tabular-nums">
                   {formatDurationMinutes(activeItem.durationMinutes)}
                 </span>
@@ -142,170 +136,116 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
             )}
             {activeItem.rating > 0 && (
               <>
-                <span aria-hidden="true" className="text-slate-500">·</span>
+                <span aria-hidden="true" className="text-slate-600">·</span>
                 <span className="text-amber-400 font-mono tabular-nums">
                   ★ {activeItem.rating.toFixed(1)}
                 </span>
               </>
             )}
-            {winningSource && (
+            {activeItem.genres.length > 0 && (
               <>
-                <span aria-hidden="true" className="text-slate-500">·</span>
-                <span className="text-sky-300 font-semibold">{winningSource.quality}</span>
+                <span aria-hidden="true" className="text-slate-600">·</span>
+                <span className="text-slate-300">{activeItem.genres.slice(0, 3).join(' · ')}</span>
               </>
             )}
-            <span aria-hidden="true" className="text-slate-500">·</span>
-            <span>{activeItem.ageRating}</span>
             {isWatched && (
               <>
-                <span aria-hidden="true" className="text-slate-500">·</span>
+                <span aria-hidden="true" className="text-slate-600">·</span>
                 <span className="inline-flex items-center gap-1 text-emerald-300 font-semibold">
                   <Check className="w-3.5 h-3.5 stroke-[3]" />
-                  <span>Visto</span>
+                  <span>Vista</span>
                 </span>
               </>
             )}
           </div>
 
-          <h1
-            className="font-display font-extrabold text-white tracking-tight leading-[1.08] mb-3.5 max-w-2xl"
-            style={{ fontSize: 'clamp(2.25rem, 4.4vw, 3.75rem)', textWrap: 'balance' }}
-          >
-            {activeItem.title}
-          </h1>
+          {/* Content Logo or Cinematic Display Title */}
+          {activeItem.logoUrl ? (
+            <img
+              src={activeItem.logoUrl}
+              alt={activeItem.title}
+              className="max-h-20 sm:max-h-24 w-auto object-contain mb-4 drop-shadow-2xl"
+            />
+          ) : (
+            <h1
+              className="font-display font-extrabold text-white tracking-tight leading-[1.06] mb-3.5"
+              style={{ fontSize: 'clamp(2.1rem, 4.2vw, 3.6rem)', textWrap: 'balance' }}
+            >
+              {activeItem.title}
+            </h1>
+          )}
 
           {activeItem.synopsis && (
-            <p className="text-sm sm:text-base text-slate-300 leading-relaxed line-clamp-3 mb-4 max-w-xl">
+            <p className="text-sm sm:text-base text-slate-300/90 leading-relaxed line-clamp-3 mb-5 max-w-xl">
               {activeItem.synopsis}
             </p>
           )}
 
-          {/* Clean unboxed source / genre line */}
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-400 mb-6">
-            {uniqueSources.length > 0 ? (
-              <>
-                <span className="text-emerald-300 font-medium">Disponible en tus fuentes:</span>
-                {uniqueSources.map((label, idx) => (
-                  <React.Fragment key={label}>
-                    {idx > 0 && <span aria-hidden="true">/</span>}
-                    <span className="text-slate-200 font-medium">{label}</span>
-                  </React.Fragment>
-                ))}
-                <span aria-hidden="true">·</span>
-              </>
-            ) : null}
-            <span>{activeItem.genres.slice(0, 3).join(', ')}</span>
-          </div>
-
-          {/* Primary Actions */}
+          {/* Primary Actions: Single Play/Continue + Ver fuentes + Mi lista + Detalles */}
           <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
-            {hasPlayableSource && !releaseState.isUpcoming && winningSource ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => onPlay(activeItem, winningSource)}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 sm:py-3 rounded-xl bg-white text-[#090B10] font-semibold text-sm hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Play className="w-4 h-4 fill-current" />
-                  <span>
-                    {hasProgress
-                      ? 'Continuar reproducción'
-                      : `Ver en ${getSourceOriginShortName(winningSource.sourceType)} · ${getCompactQualityBadge(winningSource.quality)}`}
-                  </span>
-                </button>
-
-                <div className="relative" ref={popoverRef}>
-                  <button
-                    type="button"
-                    onClick={() => setSourceMenuOpen((v) => !v)}
-                    aria-expanded={sourceMenuOpen}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 sm:py-3 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] text-slate-200 hover:text-white backdrop-blur-xl border border-white/[0.1] font-medium text-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <Layers className="w-4 h-4" />
-                    <span>Elegir fuente ({activeItem.sources.length})</span>
-                  </button>
-
-                  {sourceMenuOpen && (
-                    <div className="absolute left-0 mt-2 w-72 sm:w-80 rounded-xl bg-[#121620]/95 backdrop-blur-xl border border-white/15 shadow-2xl p-2 z-30">
-                      <div className="px-2.5 py-1.5 text-xs font-medium text-slate-400">
-                        Ordenado por mayor calidad disponible
-                      </div>
-                      <div className="space-y-1">
-                        {activeItem.sources.map((src) => {
-                          const meta = SOURCE_TYPE_META[src.sourceType];
-                          return (
-                            <button
-                              key={src.id}
-                              type="button"
-                              onClick={() => {
-                                setSourceMenuOpen(false);
-                                onPlay(activeItem, src);
-                              }}
-                              className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg hover:bg-white/10 text-left transition-colors cursor-pointer"
-                            >
-                              <div className="min-w-0">
-                                <div className="text-sm font-medium text-white truncate">{src.serverName}</div>
-                                <div className="text-xs text-slate-400">
-                                  {meta.label} · {src.format.toUpperCase()}
-                                  {src.language ? ` · ${src.language}` : ''}
-                                </div>
-                              </div>
-                              <span className="font-mono text-xs font-semibold text-sky-300 shrink-0">
-                                {src.quality}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </>
+            {recommended ? (
+              <button
+                type="button"
+                data-focusable="true"
+                onClick={() => onPlay(activeItem, recommended)}
+                className="min-h-[44px] inline-flex items-center gap-2.5 px-6 py-2.5 rounded-xl bg-white text-[#07080B] font-bold text-sm hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Play className="w-4 h-4 fill-current" />
+                <span>{hasProgress ? 'Continuar' : 'Reproducir'}</span>
+              </button>
             ) : (
               <button
                 type="button"
+                data-focusable="true"
                 onClick={() => onOpenDetail(activeItem)}
-                className="inline-flex items-center gap-2 px-5 py-2.5 sm:py-3 rounded-xl bg-white text-[#090B10] font-semibold text-sm hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="min-h-[44px] inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-white text-[#07080B] font-bold text-sm hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Info className="w-4 h-4" />
-                <span>
-                  {releaseState.isUpcoming
-                    ? 'Ver ficha del estreno'
-                    : 'Ver disponibilidad y fuentes'}
-                </span>
+                <Layers className="w-4 h-4" />
+                <span>Ver fuentes</span>
               </button>
             )}
 
             <button
               type="button"
+              data-focusable="true"
               onClick={() => toggleWatchlist(activeItem.id)}
-              className={`inline-flex items-center gap-2 px-4 py-2.5 sm:py-3 rounded-xl backdrop-blur-xl border font-medium text-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl backdrop-blur-xl border font-medium text-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 inWatchlist
-                  ? 'bg-sky-500/20 border-sky-400/40 text-sky-100 hover:bg-sky-500/30'
-                  : 'bg-white/[0.08] border-white/[0.12] text-white hover:bg-white/[0.14]'
+                  ? 'bg-white/15 border-white/30 text-white'
+                  : 'bg-white/[0.07] border-white/[0.12] text-slate-100 hover:bg-white/[0.14]'
               }`}
             >
               {inWatchlist ? <Check className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-              <span>{inWatchlist ? 'En Mi Lista' : 'Mi Lista'}</span>
+              <span>{inWatchlist ? 'En Mi lista' : 'Mi lista'}</span>
             </button>
 
-            {hasPlayableSource && !releaseState.isUpcoming && (
-              <button
-                type="button"
-                onClick={() => onOpenDetail(activeItem)}
-                aria-label={`Ver detalles de ${activeItem.title}`}
-                className="inline-flex items-center gap-2 px-4 py-2.5 sm:py-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 hover:text-white border border-white/[0.08] font-medium text-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Info className="w-4 h-4" />
-                <span>Detalles</span>
-              </button>
-            )}
+            <button
+              type="button"
+              data-focusable="true"
+              onClick={() => onOpenDetail(activeItem)}
+              className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.13] text-slate-200 hover:text-white border border-white/[0.08] font-medium text-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Info className="w-4 h-4" />
+              <span>Detalles</span>
+            </button>
+          </div>
+
+          {/* Discreet recommendation caption */}
+          <div className="mt-3 text-xs flex items-center gap-1.5">
+            {decision.status === 'ready' ? (
+              <span className="text-slate-300 font-medium">{decision.recommendationText}</span>
+            ) : decision.status === 'no_confirmed_castilian' ? (
+              <span className="inline-flex items-center gap-1.5 text-amber-300">
+                <AlertCircle className="w-3.5 h-3.5" />
+                <span>{decision.recommendationText}</span>
+              </span>
+            ) : null}
           </div>
         </div>
 
-        {/* Slide switcher */}
-        {items.length > 1 && (
-          <div className="mt-8 flex items-center justify-between gap-4">
+        {/* Slide indicator when not inspecting a focused carousel item */}
+        {!focusedItem && items.length > 1 && (
+          <div className="mt-6 flex items-center justify-between gap-4">
             <div className="flex items-center gap-2">
               {items.slice(0, 5).map((item, idx) => (
                 <button
@@ -313,27 +253,27 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
                   type="button"
                   onClick={() => setIndex(idx)}
                   aria-label={`Destacar ${item.title}`}
-                  className={`h-1.5 rounded-full transition-all cursor-pointer ${
-                    idx === safeIndex ? 'w-10 bg-white' : 'w-4 bg-white/25 hover:bg-white/50'
+                  className={`h-1 rounded-full transition-all cursor-pointer ${
+                    idx === safeIndex ? 'w-9 bg-white' : 'w-3.5 bg-white/25 hover:bg-white/50'
                   }`}
                 />
               ))}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setIndex((i) => (i - 1 + Math.min(items.length, 5)) % Math.min(items.length, 5))}
+                onClick={() => setIndex((i) => (i - 1 + slideCount) % slideCount)}
                 aria-label="Destacado anterior"
-                className="w-9 h-9 rounded-lg bg-white/[0.08] hover:bg-white/[0.16] border border-white/10 flex items-center justify-center text-white transition-colors cursor-pointer"
+                className="w-8 h-8 rounded-lg bg-white/[0.07] hover:bg-white/[0.16] border border-white/10 flex items-center justify-center text-white transition-colors cursor-pointer"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
               <button
                 type="button"
-                onClick={() => setIndex((i) => (i + 1) % Math.min(items.length, 5))}
+                onClick={() => setIndex((i) => (i + 1) % slideCount)}
                 aria-label="Siguiente destacado"
-                className="w-9 h-9 rounded-lg bg-white/[0.08] hover:bg-white/[0.16] border border-white/10 flex items-center justify-center text-white transition-colors cursor-pointer"
+                className="w-8 h-8 rounded-lg bg-white/[0.07] hover:bg-white/[0.16] border border-white/10 flex items-center justify-center text-white transition-colors cursor-pointer"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>

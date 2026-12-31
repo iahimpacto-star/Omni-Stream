@@ -16,6 +16,7 @@ import {
   parseM3UContentAsync,
   parseXmltvEpgAsync,
   pickPaletteForTitle,
+  yieldToMainThread,
 } from '../utils/mediaParsers';
 import { detectDetailedQuality } from '../utils/qualityRanker';
 import {
@@ -206,6 +207,42 @@ export function mapXtreamSeriesRows(
     });
   }
 
+  return result;
+}
+
+/**
+ * Time-budgeted asynchronous version of `mapXtreamSeriesRows` that yields back
+ * to the main thread every ~14 ms so 20,000+ series rows never freeze the UI.
+ */
+async function mapXtreamSeriesRowsAsync(
+  rows: unknown,
+  seriesCatMap: Map<string, string>,
+  source: Pick<SourceConfig, 'id' | 'name'>,
+  creds: { server: string; username: string; password: string },
+  onProgress?: (mapped: number, total: number) => void
+): Promise<MediaItem[]> {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  const total = rows.length;
+  const result: MediaItem[] = [];
+  const CHUNK = 500;
+  const nowFn = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  let lastReport = 0;
+
+  for (let start = 0; start < total; start += CHUNK) {
+    const slice = rows.slice(start, start + CHUNK);
+    const mapped = mapXtreamSeriesRows(slice, seriesCatMap, source, creds);
+    for (let i = 0; i < mapped.length; i++) {
+      result.push(mapped[i]);
+    }
+    const now = nowFn();
+    if (onProgress && now - lastReport >= 140) {
+      lastReport = now;
+      onProgress(Math.min(total, start + CHUNK), total);
+    }
+    if (start + CHUNK < total) {
+      await yieldToMainThread();
+    }
+  }
   return result;
 }
 
@@ -673,7 +710,16 @@ export async function syncIptvSource(
       const liveCatMap = buildXtreamCategoryMap(liveCatsRes.ok ? liveCatsRes.data : undefined);
 
       if (Array.isArray(liveRes.data)) {
-        channels = liveRes.data.map((item, idx): LiveChannel => {
+        const liveRows = liveRes.data;
+        const encodedUser = encodeURIComponent(source.xtreamUser!);
+        const encodedPass = encodeURIComponent(source.xtreamPass!);
+        const nowFn = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+        let sliceStart = nowFn();
+        let lastReport = 0;
+
+        for (let idx = 0; idx < liveRows.length; idx++) {
+          const item = liveRows[idx];
+          if (!item || typeof item !== 'object') continue;
           const rawName = truncateSafeText(String(item.name || `Canal ${idx + 1}`), 160);
           const norm = normalizeIptvTitle(rawName);
           const palette = pickPaletteForTitle(norm.cleanTitle);
@@ -682,7 +728,7 @@ export async function syncIptvSource(
             (catId ? liveCatMap.get(catId) : undefined) ||
             (item.category_name ? truncateSafeText(String(item.category_name), 80) : undefined) ||
             (catId ? `Grupo ${catId}` : 'IPTV');
-          return {
+          channels.push({
             id: `xt-ch-${source.id}-${item.stream_id || idx}`,
             sourceId: source.id,
             playlistName: source.name,
@@ -692,7 +738,7 @@ export async function syncIptvSource(
             group: resolvedGroup,
             logo: sanitizeExternalUrl(item.stream_icon, { allowHttp: true }),
             logoColor: palette.accent,
-            streamUrl: `${base}/live/${encodeURIComponent(source.xtreamUser!)}/${encodeURIComponent(source.xtreamPass!)}/${item.stream_id}.m3u8`,
+            streamUrl: `${base}/live/${encodedUser}/${encodedPass}/${item.stream_id}.m3u8`,
             format: 'hls',
             quality: norm.quality,
             language: norm.language,
@@ -700,8 +746,21 @@ export async function syncIptvSource(
             epgId: item.epg_channel_id || norm.cleanTitle.toLowerCase(),
             hasCatchup: Boolean(item.tv_archive),
             isKidsFriendly: /infantil|kids|familia/i.test(`${rawName} ${resolvedGroup}`),
-          };
-        });
+          });
+
+          if ((idx & 255) === 255 && nowFn() - sliceStart >= 14) {
+            const now = nowFn();
+            if (now - lastReport >= 140) {
+              lastReport = now;
+              onProgress?.(
+                `Procesando canales (${channels.length.toLocaleString('es-ES')} / ${liveRows.length.toLocaleString('es-ES')})...`,
+                Math.min(42, 30 + Math.round((idx / Math.max(1, liveRows.length)) * 12))
+              );
+            }
+            await yieldToMainThread();
+            sliceStart = nowFn();
+          }
+        }
       }
 
       // Stage 2: VOD Movies categories + catalog (fail-soft so live channels always succeed)
@@ -716,9 +775,16 @@ export async function syncIptvSource(
       const vodCatMap = buildXtreamCategoryMap(vodCatsRes.ok ? vodCatsRes.data : undefined);
       const vodMovies: MediaItem[] = [];
       if (vodRes.ok && Array.isArray(vodRes.data)) {
+        const vodRows = vodRes.data;
+        const encodedUser = encodeURIComponent(source.xtreamUser!);
+        const encodedPass = encodeURIComponent(source.xtreamPass!);
         const now = Date.now();
-        for (let idx = 0; idx < vodRes.data.length; idx++) {
-          const v = vodRes.data[idx];
+        const nowFn = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+        let sliceStart = nowFn();
+        let lastReport = 0;
+
+        for (let idx = 0; idx < vodRows.length; idx++) {
+          const v = vodRows[idx];
           if (!v || typeof v !== 'object') continue;
           const rawTitle = truncateSafeText(String(v.name || `Película ${idx + 1}`), 200);
           const norm = normalizeIptvTitle(rawTitle);
@@ -757,7 +823,7 @@ export async function syncIptvSource(
                 sourceId: source.id,
                 sourceType: 'iptv',
                 serverName: source.name,
-                url: `${base}/movie/${encodeURIComponent(source.xtreamUser!)}/${encodeURIComponent(source.xtreamPass!)}/${v.stream_id}.${ext}`,
+                url: `${base}/movie/${encodedUser}/${encodedPass}/${v.stream_id}.${ext}`,
                 format: detectStreamFormat(`.${ext}`),
                 quality: norm.quality,
                 language: norm.language || 'ES',
@@ -765,6 +831,19 @@ export async function syncIptvSource(
               },
             ],
           });
+
+          if ((idx & 255) === 255 && nowFn() - sliceStart >= 14) {
+            const t = nowFn();
+            if (t - lastReport >= 140) {
+              lastReport = t;
+              onProgress?.(
+                `Procesando películas (${vodMovies.length.toLocaleString('es-ES')} / ${vodRows.length.toLocaleString('es-ES')})...`,
+                Math.min(64, 55 + Math.round((idx / Math.max(1, vodRows.length)) * 9))
+              );
+            }
+            await yieldToMainThread();
+            sliceStart = nowFn();
+          }
         }
       }
 
@@ -782,7 +861,17 @@ export async function syncIptvSource(
 
       const seriesCatMap = buildXtreamCategoryMap(seriesCatsRes.ok ? seriesCatsRes.data : undefined);
       const vodSeries = seriesRes.ok
-        ? mapXtreamSeriesRows(seriesRes.data, seriesCatMap, source, resolvedXtream)
+        ? await mapXtreamSeriesRowsAsync(
+            seriesRes.data,
+            seriesCatMap,
+            source,
+            resolvedXtream,
+            (mapped, total) =>
+              onProgress?.(
+                `Procesando series (${mapped.toLocaleString('es-ES')} / ${total.toLocaleString('es-ES')})...`,
+                Math.min(81, 75 + Math.round((mapped / Math.max(1, total)) * 6))
+              )
+          )
         : [];
 
       moviesCount = vodMovies.length;
@@ -881,7 +970,12 @@ export async function syncIptvSource(
     let epgNotice = '';
     const effectiveEpgUrl = source.epgUrl || discoveredEpgUrl;
     const isAutoDiscoveredEpg = !source.epgUrl && Boolean(discoveredEpgUrl);
-    if (effectiveEpgUrl) {
+    // Avoid blocking massive IPTV imports (2,000+ channels) waiting 60-120s for a 100 MB auto-discovered xmltv.php;
+    // keep the discovered URL saved on the source so the user can sync EPG anytime without freezing initial load.
+    const shouldFetchEpgNow = Boolean(
+      effectiveEpgUrl && (!isAutoDiscoveredEpg || channels.length <= 2000)
+    );
+    if (shouldFetchEpgNow && effectiveEpgUrl) {
       onProgress?.(
         isAutoDiscoveredEpg ? 'Cargando guía EPG automática...' : 'Descargando guía XMLTV...',
         84

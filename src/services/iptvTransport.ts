@@ -785,7 +785,21 @@ async function fetchViaViteDevProxy(
     }
 
     const maxBytes = kind === 'xmltv' ? MAX_XMLTV_BYTES : MAX_M3U_BYTES;
-    const limited = await readResponseTextWithLimit(res, maxBytes);
+    const limited = await readResponseTextWithLimit(res, maxBytes, (receivedBytes, totalBytes) => {
+      const mb = (receivedBytes / (1024 * 1024)).toFixed(1);
+      const pct =
+        totalBytes && totalBytes > 0
+          ? Math.min(38, Math.max(19, Math.round(19 + (receivedBytes / totalBytes) * 19)))
+          : Math.min(36, 19 + Math.floor(receivedBytes / (2 * 1024 * 1024)));
+      options.onStatus?.(
+        kind === 'xtream_json'
+          ? `Descargando catálogo Xtream (${mb} MB)...`
+          : kind === 'xmltv'
+          ? `Descargando guía EPG (${mb} MB)...`
+          : `Descargando lista IPTV (${mb} MB)...`,
+        pct
+      );
+    });
     if (!limited.ok) {
       return {
         ok: false,

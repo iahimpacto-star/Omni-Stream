@@ -21,6 +21,10 @@ import {
   loginStremioAccount,
   logoutStremioAccount,
 } from '../services/stremioAuthService';
+import {
+  probeAllStremioAddons,
+  type StremioAddonProbeResult,
+} from '../services/diagnosticsService';
 import type { SourceConfig, StremioAccountState } from '../types/media';
 import { validateUrlForContext } from '../utils/urlPolicy';
 
@@ -63,6 +67,26 @@ export const StremioSourcePanel: React.FC<StremioSourcePanelProps> = ({
   const [showManualAddon, setShowManualAddon] = useState(false);
   const [manualAddonName, setManualAddonName] = useState('');
   const [manualAddonUrl, setManualAddonUrl] = useState('');
+
+  // Bounded-concurrency addon health check (concurrency = 3, zero remote code execution)
+  const [addonHealthMap, setAddonHealthMap] = useState<Record<string, StremioAddonProbeResult>>({});
+  const [checkingAddons, setCheckingAddons] = useState(false);
+
+  const allStremioAddons = [...accountAddons, ...manualAddons];
+  const handleCheckAllAddons = async () => {
+    if (allStremioAddons.length === 0) return;
+    setCheckingAddons(true);
+    try {
+      const results = await probeAllStremioAddons(allStremioAddons, 3);
+      const nextMap: Record<string, StremioAddonProbeResult> = {};
+      for (const r of results) nextMap[r.sourceId] = r;
+      setAddonHealthMap(nextMap);
+      const okCount = results.filter((r) => r.status === 'Operativo').length;
+      onFeedback('ok', `Comprobación completada: ${okCount}/${results.length} complementos operativos.`);
+    } finally {
+      setCheckingAddons(false);
+    }
+  };
 
   const syncWithAuthKey = async (
     authKey: string,
@@ -266,10 +290,23 @@ export const StremioSourcePanel: React.FC<StremioSourcePanelProps> = ({
             </div>
           )}
 
-          {/* Synced Addons with Individual Enable/Disable Switches */}
+          {/* Synced Addons with Individual Enable/Disable Switches + Health Probe */}
           <div className="space-y-2 pt-1">
-            <div className="text-xs font-semibold text-slate-300">
-              Addons importados de tu cuenta Stremio ({accountAddons.length})
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-slate-300">
+                Addons importados de tu cuenta Stremio ({accountAddons.length})
+              </div>
+              {allStremioAddons.length > 0 && (
+                <button
+                  type="button"
+                  disabled={checkingAddons}
+                  onClick={() => void handleCheckAllAddons()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/30 text-[11px] font-semibold text-sky-200 cursor-pointer disabled:opacity-50"
+                >
+                  {checkingAddons ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+                  <span>Comprobar todos los complementos</span>
+                </button>
+              )}
             </div>
 
             {accountAddons.length === 0 ? (
@@ -280,13 +317,19 @@ export const StremioSourcePanel: React.FC<StremioSourcePanelProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                 {accountAddons.map((addon) => {
                   const resList = addon.stremioResources || (addon.supportsStream ? ['stream'] : ['catalog']);
+                  const health = addonHealthMap[addon.id];
                   return (
                     <div
                       key={addon.id}
-                      className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#090B10]/80 border border-white/[0.08]"
+                      className="flex items-start justify-between gap-3 p-3 rounded-xl bg-[#090B10]/80 border border-white/[0.08]"
                     >
                       <div className="min-w-0 flex-1">
-                        <div className="text-xs font-semibold text-white truncate">{addon.name}</div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-semibold text-white truncate">{addon.name}</span>
+                          {health?.version && (
+                            <span className="text-[10px] font-mono text-slate-400">v{health.version}</span>
+                          )}
+                        </div>
                         <div className="flex flex-wrap items-center gap-1.5 mt-1">
                           {resList.map((r) => (
                             <span
@@ -302,7 +345,23 @@ export const StremioSourcePanel: React.FC<StremioSourcePanelProps> = ({
                               {r === 'stream' ? 'Streams' : r === 'meta' ? 'Meta' : 'Catálogo'}
                             </span>
                           ))}
+                          {health && (
+                            <span
+                              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                                health.status === 'Operativo'
+                                  ? 'bg-emerald-500/15 text-emerald-300'
+                                  : 'bg-amber-500/15 text-amber-200'
+                              }`}
+                            >
+                              {health.status} · {health.latencyMs} ms
+                            </span>
+                          )}
                         </div>
+                        {health?.lastError && (
+                          <div className="text-[10px] text-amber-300/90 mt-1 line-clamp-2">
+                            {health.lastError}
+                          </div>
+                        )}
                       </div>
 
                       <button
@@ -493,49 +552,78 @@ export const StremioSourcePanel: React.FC<StremioSourcePanelProps> = ({
       {/* Manual Addons List */}
       {manualAddons.length > 0 && (
         <div className="space-y-2">
-          <h4 className="text-xs font-semibold text-slate-400">Addons añadidos manualmente</h4>
-          {manualAddons.map((src) => (
-            <div
-              key={src.id}
-              className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 p-3.5 rounded-xl bg-[#121620] border border-white/[0.08]"
-            >
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="font-display text-sm font-semibold text-white truncate">{src.name}</span>
-                  <span className={`text-[11px] font-medium ${src.enabled ? 'text-emerald-400' : 'text-slate-500'}`}>
-                    {src.enabled ? 'Activo' : 'Desactivado'}
-                  </span>
+          <div className="flex items-center justify-between gap-2">
+            <h4 className="text-xs font-semibold text-slate-400">Addons añadidos manualmente</h4>
+            {!stremioAccount && (
+              <button
+                type="button"
+                disabled={checkingAddons}
+                onClick={() => void handleCheckAllAddons()}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/30 text-[11px] font-semibold text-sky-200 cursor-pointer disabled:opacity-50"
+              >
+                {checkingAddons ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+                <span>Comprobar complementos</span>
+              </button>
+            )}
+          </div>
+          {manualAddons.map((src) => {
+            const health = addonHealthMap[src.id];
+            return (
+              <div
+                key={src.id}
+                className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 p-3.5 rounded-xl bg-[#121620] border border-white/[0.08]"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-display text-sm font-semibold text-white truncate">{src.name}</span>
+                    <span className={`text-[11px] font-medium ${src.enabled ? 'text-emerald-400' : 'text-slate-500'}`}>
+                      {src.enabled ? 'Activo' : 'Desactivado'}
+                    </span>
+                    {health && (
+                      <span
+                        className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                          health.status === 'Operativo'
+                            ? 'bg-emerald-500/15 text-emerald-300'
+                            : 'bg-amber-500/15 text-amber-200'
+                        }`}
+                      >
+                        {health.status} · {health.latencyMs} ms
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-xs text-slate-400 truncate mt-0.5">
+                    {health?.lastError || src.statusMessage || 'Complemento HTTPS configurado'}
+                  </div>
                 </div>
-                <div className="text-xs text-slate-400 truncate mt-0.5">{src.statusMessage || src.manifestUrl}</div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void onSyncManualSource(src)}
+                    disabled={syncingManualId === src.id}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.14] text-xs text-slate-200 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${syncingManualId === src.id ? 'animate-spin' : ''}`} />
+                    <span>Sincronizar</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleSourceEnabled(src.id)}
+                    className="px-2.5 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.14] text-xs text-slate-200 cursor-pointer"
+                  >
+                    {src.enabled ? 'Desactivar' : 'Activar'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => deleteSource(src.id)}
+                    aria-label={`Eliminar addon ${src.name}`}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => void onSyncManualSource(src)}
-                  disabled={syncingManualId === src.id}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.14] text-xs text-slate-200 cursor-pointer disabled:opacity-50"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${syncingManualId === src.id ? 'animate-spin' : ''}`} />
-                  <span>Sincronizar</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => toggleSourceEnabled(src.id)}
-                  className="px-2.5 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.14] text-xs text-slate-200 cursor-pointer"
-                >
-                  {src.enabled ? 'Desactivar' : 'Activar'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => deleteSource(src.id)}
-                  aria-label={`Eliminar addon ${src.name}`}
-                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

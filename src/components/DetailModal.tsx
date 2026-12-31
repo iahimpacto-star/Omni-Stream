@@ -4,6 +4,8 @@ import {
   CalendarClock,
   Check,
   CheckCircle2,
+  Eye,
+  EyeOff,
   ExternalLink,
   Film,
   FolderPlus,
@@ -11,8 +13,12 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
+  SlidersHorizontal,
   Sparkles,
   Tv,
+  Users,
+  Wrench,
   X,
 } from 'lucide-react';
 import { useMediaStore } from '../context/MediaStore';
@@ -21,17 +27,17 @@ import {
   mergeEpisodesAcrossSources,
 } from '../services/availabilityMatcher';
 import { fetchMediaDetail, fetchSeriesSeasonEpisodes } from '../services/catalogService';
+import { getStableSourceMediaKey } from '../services/mediaMatchingEngine';
+import { getCompactQualityLabel, getProviderDisplayName } from '../services/playbackDecisionEngine';
 import { fetchXtreamSeriesEpisodes } from '../services/sourceConnectors';
 import { formatDateEs } from '../services/tmdbService';
 import type { Episode, MediaItem, StreamSource } from '../types/media';
 import { formatDurationMinutes } from '../utils/mediaParsers';
 import { sanitizeExternalUrl } from '../utils/sanitizer';
 import {
-  getCompactQualityBadge,
   getReleaseState,
   getSourceOriginShortName,
   isLowQualityStream,
-  rankSourcesQualityFirst,
   splitPlayableAndP2pSources,
 } from '../utils/qualityRanker';
 import { DetailPanelSkeleton } from './CatalogSkeletons';
@@ -54,13 +60,21 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     state,
     hasTmdbKey,
     activeProfile,
+    allMedia,
     matchItemSources,
+    decidePlaybackForMedia,
+    getUnifiedProgress,
+    addManualMatchOverride,
+    removeManualMatchOverride,
     registerCatalogItem,
     enrichMediaItem,
     toggleWatchlist,
     toggleWatchedMedia,
     toggleWatchedEpisode,
     markSeasonWatched,
+    markSeriesWatched,
+    clearProgress,
+    updateSettings,
     createCollection,
     toggleMediaInCollection,
   } = useMediaStore();
@@ -71,14 +85,27 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const [xtreamEpisodesLoading, setXtreamEpisodesLoading] = useState(false);
   const [xtreamEpisodesError, setXtreamEpisodesError] = useState<string | null>(null);
   const [stremioStreams, setStremioStreams] = useState<StreamSource[]>([]);
+  const [stremioScanned, setStremioScanned] = useState(false);
   const [scanningSources, setScanningSources] = useState(false);
   const [collectionMenuOpen, setCollectionMenuOpen] = useState(false);
   const [newCollectionName, setNewCollectionName] = useState('');
+  const [selectedPerson, setSelectedPerson] = useState<string | null>(null);
+  const [fixMatchOpen, setFixMatchOpen] = useState(false);
+  const [fixTmdbInput, setFixTmdbInput] = useState(item.tmdbId ? String(item.tmdbId) : '');
+  const [fixImdbInput, setFixImdbInput] = useState(item.imdbId || '');
+  const [fixPosterInput, setFixPosterInput] = useState(item.poster || '');
+  const [fixSavedNotice, setFixSavedNotice] = useState<string | null>(null);
 
   // Reset when item changes
   useEffect(() => {
     setDetailItem(item);
     setStremioStreams([]);
+    setStremioScanned(false);
+    setSelectedPerson(null);
+    setFixTmdbInput(item.tmdbId ? String(item.tmdbId) : '');
+    setFixImdbInput(item.imdbId || '');
+    setFixPosterInput(item.poster || '');
+    setFixSavedNotice(null);
   }, [item]);
 
   const seasonTabs = useMemo(() => {
@@ -275,6 +302,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
           setStremioStreams([]);
         }
       } finally {
+        setStremioScanned(true);
         setScanningSources(false);
       }
     },
@@ -330,15 +358,14 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     }
   };
 
-  // Combine local matched sources (Plex, IPTV VOD, Catálogo Propio) + live Stremio addon streams,
-  // strictly ranked by quality first, breaking ties via user's configurable sourcePriority
-  const rankedSources = useMemo(() => {
+  // Combine local matched sources (Plex, IPTV VOD) + live Stremio addon streams,
+  // evaluated strictly via PlaybackDecisionEngine (Confirmed Castilian -> 1. Plex -> 2. IPTV -> 3. Stremio -> Resolution)
+  const combinedCandidateSources = useMemo(() => {
     const localMatched = matchItemSources(detailItem);
     const merged: StreamSource[] = [];
     const seen = new Set<string>();
 
     const pushSource = (src: StreamSource) => {
-      // Never treat Xtream series catalog marker stub (`xtream-series://`) as a direct video URL
       if (src.url.startsWith('xtream-series://')) return;
       const key = src.isP2p ? `p2p::${src.infoHash || src.id}` : `${src.sourceId}::${src.url}`;
       if (!seen.has(key)) {
@@ -353,27 +380,39 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     }
     for (const st of stremioStreams) pushSource(st);
 
-    return rankSourcesQualityFirst(merged, state.settings.sourcePriority);
-  }, [detailItem, nextEpisode, matchItemSources, stremioStreams, state.settings.sourcePriority]);
+    return merged;
+  }, [detailItem, nextEpisode, matchItemSources, stremioStreams]);
+
+  const playbackDecision = useMemo(
+    () => decidePlaybackForMedia(detailItem, combinedCandidateSources, stremioScanned),
+    [decidePlaybackForMedia, detailItem, combinedCandidateSources, stremioScanned]
+  );
+
+  const rankedSources = useMemo(
+    () => playbackDecision.evaluatedSources.map((e) => e.source),
+    [playbackDecision]
+  );
 
   const { playable: playableSources, p2p: p2pSources } = useMemo(
     () => splitPlayableAndP2pSources(rankedSources),
     [rankedSources]
   );
 
-  const winningSource = playableSources[0];
+  const recommendedEval = playbackDecision.recommended;
+  const winningSource = recommendedEval?.source;
   const releaseState = useMemo(() => getReleaseState(detailItem.releaseDate), [detailItem.releaseDate]);
 
-  // Determine exact Plex Discover visual state: C (Upcoming), A (Available playable), B (Unavailable)
-  const visualState: 'upcoming' | 'available' | 'unavailable' = releaseState.isUpcoming
+  const visualState: 'upcoming' | 'available' | 'no_castilian' | 'unavailable' = releaseState.isUpcoming
     ? 'upcoming'
-    : playableSources.length > 0
+    : winningSource
     ? 'available'
+    : playableSources.length > 0
+    ? 'no_castilian'
     : 'unavailable';
 
   const inWatchlist = activeProfile.watchlistIds.includes(detailItem.id);
   const isWatched = activeProfile.watchedMediaIds.includes(detailItem.id);
-  const progress = activeProfile.progress[detailItem.id];
+  const progress = getUnifiedProgress(detailItem);
 
   const watchedEpisodesCount = useMemo(
     () =>
@@ -381,53 +420,14 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     [sortedEpisodes, activeProfile.watchedEpisodeIds]
   );
 
-  // Unified platform summary across Plex, Stremio, and IPTV (with highest quality per platform)
-  const ecosystemAvailability = useMemo(() => {
-    const platforms: Array<{
-      type: 'plex' | 'stremio' | 'iptv';
-      label: string;
-      color: string;
-      configured: boolean;
-      bestPlayable?: StreamSource;
-      totalCount: number;
-      p2pCount: number;
-    }> = [
-      {
-        type: 'plex',
-        label: 'Plex',
-        color: SOURCE_TYPE_META.plex.color,
-        configured: state.sources.some((s) => s.type === 'plex' && s.enabled),
-        totalCount: 0,
-        p2pCount: 0,
-      },
-      {
-        type: 'stremio',
-        label: 'Stremio',
-        color: SOURCE_TYPE_META.stremio.color,
-        configured: state.sources.some((s) => s.type === 'stremio' && s.enabled),
-        totalCount: 0,
-        p2pCount: 0,
-      },
-      {
-        type: 'iptv',
-        label: 'IPTV',
-        color: SOURCE_TYPE_META.iptv.color,
-        configured: state.sources.some((s) => s.type === 'iptv' && s.enabled),
-        totalCount: 0,
-        p2pCount: 0,
-      },
-    ];
-
-    for (const p of platforms) {
-      const matchingPlayable = playableSources.filter((s) => s.sourceType === p.type);
-      const matchingP2p = p2pSources.filter((s) => s.sourceType === p.type);
-      p.bestPlayable = matchingPlayable[0];
-      p.totalCount = matchingPlayable.length + matchingP2p.length;
-      p.p2pCount = matchingP2p.length;
-    }
-
-    return platforms;
-  }, [state.sources, playableSources, p2pSources]);
+  const ecosystemAvailability = useMemo(
+    () => [
+      playbackDecision.providerStatuses.plex,
+      playbackDecision.providerStatuses.iptv,
+      playbackDecision.providerStatuses.stremio,
+    ],
+    [playbackDecision]
+  );
 
   const seasonEpisodes = useMemo(
     () => sortedEpisodes.filter((e) => e.seasonNumber === selectedSeason),
@@ -440,6 +440,32 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       seasonEpisodes.every((ep) => activeProfile.watchedEpisodeIds.includes(ep.id)),
     [seasonEpisodes, activeProfile.watchedEpisodeIds]
   );
+
+  const missingEpisodeCount = useMemo(() => {
+    if (seasonEpisodes.length < 2) return 0;
+    const maxEp = Math.max(...seasonEpisodes.map((e) => e.episodeNumber));
+    const presentNums = new Set(seasonEpisodes.map((e) => e.episodeNumber));
+    let missing = 0;
+    for (let n = 1; n <= maxEp; n++) {
+      if (!presentNums.has(n)) missing++;
+    }
+    return missing;
+  }, [seasonEpisodes]);
+
+  const relatedBySelectedPerson = useMemo(() => {
+    if (!selectedPerson) return [];
+    const target = selectedPerson.toLowerCase();
+    return allMedia
+      .filter(
+        (m) =>
+          m.id !== detailItem.id &&
+          ((m.director && m.director.toLowerCase().includes(target)) ||
+            m.cast.some((c) => c.toLowerCase().includes(target)))
+      )
+      .slice(0, 12);
+  }, [selectedPerson, allMedia, detailItem.id]);
+
+  const hideSpoilers = Boolean(state.settings.hideEpisodeSpoilers);
 
   const providers = detailItem.watchProviders;
   const hasAnyOfficialProvider = Boolean(
@@ -457,11 +483,53 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     }
   };
 
-  const renderRecommendedCtaLabel = () => {
-    if (!winningSource) return 'Reproducir';
-    const origin = winningSource.serverName || getSourceOriginShortName(winningSource.sourceType);
-    const qualityBadge = getCompactQualityBadge(winningSource.quality);
-    return `Recomendado: Ver en ${origin} · ${qualityBadge}`;
+  const handleSaveManualFix = (e: React.FormEvent) => {
+    e.preventDefault();
+    const srcKey = getStableSourceMediaKey(detailItem);
+    const parsedTmdb = parseInt(fixTmdbInput.trim(), 10);
+    const cleanImdb = fixImdbInput.trim().toLowerCase().match(/tt\d{5,}/)?.[0];
+    const cleanPoster = sanitizeExternalUrl(fixPosterInput.trim()) || undefined;
+
+    if ((parsedTmdb > 0) || cleanImdb) {
+      addManualMatchOverride({
+        action: 'relink',
+        sourceKey: srcKey,
+        tmdbId: parsedTmdb > 0 ? parsedTmdb : undefined,
+        imdbId: cleanImdb,
+        note: `Corrección manual para ${detailItem.title}`,
+      });
+    }
+    if (cleanPoster && cleanPoster !== detailItem.poster) {
+      addManualMatchOverride({
+        action: 'custom_poster',
+        sourceKey: srcKey,
+        targetCanonicalId: detailItem.id,
+        customPoster: cleanPoster,
+      });
+    }
+    enrichMediaItem(detailItem.id, {
+      tmdbId: parsedTmdb > 0 ? parsedTmdb : detailItem.tmdbId,
+      imdbId: cleanImdb || detailItem.imdbId,
+      poster: cleanPoster || detailItem.poster,
+    });
+    setDetailItem((prev) => ({
+      ...prev,
+      tmdbId: parsedTmdb > 0 ? parsedTmdb : prev.tmdbId,
+      imdbId: cleanImdb || prev.imdbId,
+      poster: cleanPoster || prev.poster,
+    }));
+    setFixSavedNotice('Corrección guardada. Se respetará automáticamente en futuras sincronizaciones.');
+  };
+
+  const existingManualOverrides = useMemo(() => {
+    const srcKey = getStableSourceMediaKey(detailItem);
+    return (state.manualMatchOverrides || []).filter(
+      (o) => o.sourceKey === srcKey || o.targetCanonicalId === detailItem.id
+    );
+  }, [state.manualMatchOverrides, detailItem]);
+
+  const scrollToSourcesPanel = () => {
+    document.getElementById('detail-sources-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   return (
@@ -600,192 +668,285 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 {detailItem.title}
               </h2>
 
-              {/* Unified Plex · Stremio · IPTV Availability Matrix */}
+              {/* Discreet Unified Provider Availability Line (Plex · IPTV · Stremio) */}
               {visualState !== 'upcoming' && (
                 <div
                   data-testid="unified-ecosystem-bar"
                   className="flex flex-wrap items-center gap-2 mb-4"
                 >
                   {ecosystemAvailability.map((eco) => {
-                    const isRecommended =
-                      Boolean(winningSource) && eco.bestPlayable?.id === winningSource?.id;
-                    const available = eco.totalCount > 0;
-                    const bestQuality = eco.bestPlayable
-                      ? getCompactQualityBadge(eco.bestPlayable.quality)
-                      : eco.p2pCount > 0
-                        ? 'P2P'
-                        : null;
-
+                    const isRec = recommendedEval?.source.sourceType === eco.provider;
+                    const isAvail = eco.status === 'Disponible';
+                    const isOtherLang = eco.status === 'Disponible en otro idioma';
+                    const isOffline = eco.status === 'Proveedor desconectado';
                     return (
-                      <button
-                        key={eco.type}
-                        type="button"
-                        disabled={!eco.bestPlayable}
-                        onClick={() => {
-                          if (eco.bestPlayable) {
-                            onPlay(
-                              detailItem,
-                              eco.bestPlayable,
-                              detailItem.kind === 'series' ? nextEpisode : undefined
-                            );
-                          }
-                        }}
-                        className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs transition-colors ${
-                          isRecommended
-                            ? 'bg-emerald-500/15 border-emerald-400/45 text-white cursor-pointer hover:bg-emerald-500/25'
-                            : available
-                              ? 'bg-white/[0.07] border-white/15 text-slate-100 cursor-pointer hover:bg-white/[0.14]'
-                              : 'bg-black/35 border-white/[0.07] text-slate-500 cursor-default'
+                      <div
+                        key={eco.provider}
+                        className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs ${
+                          isRec
+                            ? 'bg-emerald-500/15 border-emerald-400/45 text-white'
+                            : isAvail
+                            ? 'bg-white/[0.07] border-white/15 text-slate-100'
+                            : isOtherLang
+                            ? 'bg-amber-500/10 border-amber-400/30 text-amber-200'
+                            : isOffline
+                            ? 'bg-rose-500/10 border-rose-400/25 text-rose-200'
+                            : 'bg-black/35 border-white/[0.07] text-slate-500'
                         }`}
                       >
                         <span
                           className="w-2 h-2 rounded-full shrink-0"
-                          style={{ backgroundColor: available ? eco.color : '#475569' }}
+                          style={{
+                            backgroundColor: isAvail
+                              ? SOURCE_TYPE_META[eco.provider].color
+                              : isOtherLang
+                              ? '#f59e0b'
+                              : isOffline
+                              ? '#fb7185'
+                              : '#475569',
+                          }}
                         />
                         <span className="font-semibold">{eco.label}</span>
-                        <span className="font-mono text-[11px] tabular-nums">
-                          {scanningSources && eco.type === 'stremio' && !available
-                            ? 'Buscando...'
-                            : bestQuality
-                              ? `${bestQuality}${eco.totalCount > 1 ? ` (${eco.totalCount})` : ''}`
-                              : eco.configured
-                                ? 'No disp.'
-                                : 'Sin conectar'}
+                        <span className="text-[11px] opacity-90">
+                          {scanningSources && eco.provider === 'stremio' && !stremioScanned
+                            ? 'Comprobando…'
+                            : eco.status}
+                          {eco.bestQuality && isAvail ? ` · ${getCompactQualityLabel(eco.bestQuality)}` : ''}
                         </span>
-                        {isRecommended && (
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
-                            ★ Mejor
-                          </span>
-                        )}
-                      </button>
+                      </div>
                     );
                   })}
                 </div>
               )}
 
-              {/* Primary CTA Row tailored per visual state */}
-              <div className="flex flex-wrap items-center gap-2.5">
-                {visualState === 'available' && winningSource && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onPlay(
-                        detailItem,
-                        winningSource,
-                        detailItem.kind === 'series' ? nextEpisode : undefined
-                      )
-                    }
-                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white text-[#090B10] font-semibold text-sm hover:bg-slate-200 transition-colors cursor-pointer"
-                  >
-                    <Play className="w-4 h-4 fill-current shrink-0" />
-                    <span>
-                      {progress && !progress.completed ? 'Continuar · ' : ''}
-                      {detailItem.kind === 'series' && nextEpisode
-                        ? `T${nextEpisode.seasonNumber}E${nextEpisode.episodeNumber} · `
-                        : ''}
-                      {renderRecommendedCtaLabel()}
-                    </span>
-                  </button>
-                )}
-
-                {visualState === 'upcoming' && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => toggleWatchlist(detailItem.id)}
-                      className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-xl font-semibold text-sm transition-colors cursor-pointer ${
-                        inWatchlist
-                          ? 'bg-sky-500 text-[#090B10] hover:bg-sky-400'
-                          : 'bg-white text-[#090B10] hover:bg-slate-200'
-                      }`}
-                    >
-                      {inWatchlist ? <Check className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-                      <span>{inWatchlist ? 'Siguiendo estreno en Mi Lista' : 'Guardar en Mi Lista'}</span>
-                    </button>
-
-                    {sanitizeExternalUrl(detailItem.trailerUrl) && (
-                      <a
-                        href={sanitizeExternalUrl(detailItem.trailerUrl)!}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/[0.1] hover:bg-white/[0.16] text-white border border-white/15 text-sm font-medium transition-colors"
+              {/* Primary 1-click CTA + Discreet Recommendation + Ver fuentes + Corregir identificación */}
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {visualState === 'available' && winningSource && (
+                    <>
+                      <button
+                        type="button"
+                        data-focusable="true"
+                        onClick={() =>
+                          onPlay(
+                            detailItem,
+                            winningSource,
+                            detailItem.kind === 'series' ? nextEpisode : undefined
+                          )
+                        }
+                        className="min-h-[44px] inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-white text-[#07080B] font-bold text-sm hover:bg-slate-200 transition-colors cursor-pointer"
                       >
-                        <Film className="w-4 h-4" />
-                        <span>Ver tráiler</span>
-                        <ExternalLink className="w-3.5 h-3.5 opacity-70" />
-                      </a>
-                    )}
-                  </>
-                )}
+                        <Play className="w-4 h-4 fill-current shrink-0" />
+                        <span>
+                          {progress && !progress.completed ? 'Continuar' : 'Reproducir'}
+                          {detailItem.kind === 'series' && nextEpisode
+                            ? ` · T${nextEpisode.seasonNumber} E${nextEpisode.episodeNumber}`
+                            : ''}
+                        </span>
+                      </button>
 
-                {visualState === 'unavailable' && (
-                  <>
+                      {progress && !progress.completed && progress.currentTimeSec > 10 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            clearProgress(detailItem.id);
+                            onPlay(
+                              detailItem,
+                              winningSource,
+                              detailItem.kind === 'series' ? nextEpisode : undefined
+                            );
+                          }}
+                          className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/12 text-slate-200 hover:text-white text-sm font-medium transition-colors cursor-pointer"
+                        >
+                          <RotateCcw className="w-4 h-4" />
+                          <span>Desde el principio</span>
+                        </button>
+                      )}
+                    </>
+                  )}
+
+                  {visualState === 'no_castilian' && (
+                    <button
+                      type="button"
+                      onClick={scrollToSourcesPanel}
+                      className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-400 text-[#07080B] font-bold text-sm hover:bg-amber-300 transition-colors cursor-pointer"
+                    >
+                      <Layers className="w-4 h-4" />
+                      <span>Ver fuentes ({playableSources.length})</span>
+                    </button>
+                  )}
+
+                  {visualState === 'available' && (
+                    <button
+                      type="button"
+                      onClick={scrollToSourcesPanel}
+                      className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/12 text-white text-sm font-medium transition-colors cursor-pointer"
+                    >
+                      <Layers className="w-4 h-4" />
+                      <span>Ver fuentes ({rankedSources.length})</span>
+                    </button>
+                  )}
+
+                  {visualState === 'upcoming' && (
                     <button
                       type="button"
                       onClick={() => toggleWatchlist(detailItem.id)}
-                      className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-xl font-semibold text-sm transition-colors cursor-pointer ${
-                        inWatchlist
-                          ? 'bg-sky-500 text-[#090B10] hover:bg-sky-400'
-                          : 'bg-white text-[#090B10] hover:bg-slate-200'
-                      }`}
+                      className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white text-[#07080B] font-semibold text-sm hover:bg-slate-200 transition-colors cursor-pointer"
                     >
                       {inWatchlist ? <Check className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-                      <span>{inWatchlist ? 'En Mi Lista' : 'Guardar en Mi Lista'}</span>
+                      <span>{inWatchlist ? 'En Mi lista' : 'Guardar en Mi lista'}</span>
                     </button>
+                  )}
 
+                  {visualState === 'unavailable' && (
                     <button
                       type="button"
                       onClick={() => void handleRescan()}
                       disabled={scanningSources || detailLoading}
-                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] text-white border border-white/15 text-sm font-medium transition-colors cursor-pointer disabled:opacity-50"
+                      className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white text-[#07080B] font-semibold text-sm hover:bg-slate-200 transition-colors cursor-pointer disabled:opacity-50"
                     >
                       <RefreshCw className={`w-4 h-4 ${scanningSources ? 'animate-spin' : ''}`} />
-                      <span>{scanningSources ? 'Escaneando...' : 'Reescanear fuentes'}</span>
+                      <span>{scanningSources ? 'Comprobando…' : 'Comprobar fuentes'}</span>
                     </button>
+                  )}
 
-                    {detailItem.trailerUrl && (
-                      <a
-                        href={detailItem.trailerUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 border border-white/10 text-sm font-medium transition-colors"
+                  {visualState !== 'upcoming' && (
+                    <button
+                      type="button"
+                      onClick={() => toggleWatchlist(detailItem.id)}
+                      className={`min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border text-sm font-medium transition-colors cursor-pointer ${
+                        inWatchlist
+                          ? 'bg-white/15 border-white/30 text-white'
+                          : 'bg-white/[0.07] border-white/10 text-white hover:bg-white/[0.13]'
+                      }`}
+                    >
+                      {inWatchlist ? <Check className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+                      <span>{inWatchlist ? 'En Mi lista' : 'Mi lista'}</span>
+                    </button>
+                  )}
+
+                  {visualState !== 'upcoming' && (
+                    <button
+                      type="button"
+                      onClick={() => toggleWatchedMedia(detailItem.id)}
+                      className={`min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border text-sm font-medium transition-colors cursor-pointer ${
+                        isWatched
+                          ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-100'
+                          : 'bg-white/[0.07] border-white/10 text-slate-200 hover:bg-white/[0.13]'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>{isWatched ? 'Vista' : 'Marcar vista'}</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setFixMatchOpen((v) => !v)}
+                    className={`min-h-[44px] inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+                      fixMatchOpen
+                        ? 'bg-amber-400/20 border-amber-400/50 text-amber-200'
+                        : 'bg-white/[0.05] border-white/10 text-slate-300 hover:text-white hover:bg-white/10'
+                    }`}
+                  >
+                    <Wrench className="w-3.5 h-3.5" />
+                    <span>Corregir identificación</span>
+                  </button>
+                </div>
+
+                {/* Discreet Recommendation Line or Strict Castilian Warning */}
+                <div className="text-xs flex items-center gap-2">
+                  {playbackDecision.status === 'ready' ? (
+                    <span className="text-slate-300 font-medium inline-flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>{playbackDecision.recommendationText}</span>
+                    </span>
+                  ) : playbackDecision.status === 'no_confirmed_castilian' ? (
+                    <span className="text-amber-300 font-medium inline-flex items-center gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      <span>{playbackDecision.warningMessage || 'No disponible en castellano confirmado.'}</span>
+                    </span>
+                  ) : null}
+                </div>
+
+                {/* Level 7 Manual Correction Panel ("Corregir identificación") */}
+                {fixMatchOpen && (
+                  <form
+                    onSubmit={handleSaveManualFix}
+                    className="mt-3 p-4 rounded-xl bg-[#10131C]/95 border border-amber-400/30 space-y-3 max-w-2xl"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
+                        <SlidersHorizontal className="w-3.5 h-3.5" />
+                        <span>Corregir identificación (persistente entre sincronizaciones)</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setFixMatchOpen(false)}
+                        className="text-xs text-slate-400 hover:text-white cursor-pointer"
                       >
-                        <Film className="w-4 h-4" />
-                        <span>Tráiler</span>
-                      </a>
-                    )}
-                  </>
-                )}
-
-                {/* Secondary universal controls */}
-                {visualState === 'available' && (
-                  <button
-                    type="button"
-                    onClick={() => toggleWatchlist(detailItem.id)}
-                    className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border text-sm font-medium transition-colors cursor-pointer ${
-                      inWatchlist
-                        ? 'bg-sky-500/20 border-sky-400/40 text-sky-100'
-                        : 'bg-white/[0.07] border-white/10 text-white hover:bg-white/[0.13]'
-                    }`}
-                  >
-                    {inWatchlist ? <Check className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-                    <span>{inWatchlist ? 'En Mi Lista' : 'Mi Lista'}</span>
-                  </button>
-                )}
-
-                {visualState !== 'upcoming' && (
-                  <button
-                    type="button"
-                    onClick={() => toggleWatchedMedia(detailItem.id)}
-                    className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border text-sm font-medium transition-colors cursor-pointer ${
-                      isWatched
-                        ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-100'
-                        : 'bg-white/[0.07] border-white/10 text-slate-200 hover:bg-white/[0.13]'
-                    }`}
-                  >
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>{isWatched ? 'Visto' : 'Marcar visto'}</span>
-                  </button>
+                        Cerrar
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <label className="text-[11px] text-slate-300 space-y-1">
+                        <span>TMDB ID</span>
+                        <input
+                          type="text"
+                          value={fixTmdbInput}
+                          onChange={(e) => setFixTmdbInput(e.target.value)}
+                          placeholder="Ej: 438631"
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-black/50 border border-white/15 text-xs text-white font-mono"
+                        />
+                      </label>
+                      <label className="text-[11px] text-slate-300 space-y-1">
+                        <span>IMDb ID</span>
+                        <input
+                          type="text"
+                          value={fixImdbInput}
+                          onChange={(e) => setFixImdbInput(e.target.value)}
+                          placeholder="Ej: tt1160419"
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-black/50 border border-white/15 text-xs text-white font-mono"
+                        />
+                      </label>
+                      <label className="text-[11px] text-slate-300 space-y-1">
+                        <span>Carátula personalizada (URL)</span>
+                        <input
+                          type="url"
+                          value={fixPosterInput}
+                          onChange={(e) => setFixPosterInput(e.target.value)}
+                          placeholder="https://..."
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-black/50 border border-white/15 text-xs text-white"
+                        />
+                      </label>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="submit"
+                          className="px-3.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#07080B] text-xs font-bold cursor-pointer"
+                        >
+                          Guardar corrección
+                        </button>
+                        {existingManualOverrides.map((ov) => (
+                          <button
+                            key={ov.id}
+                            type="button"
+                            onClick={() => {
+                              removeManualMatchOverride(ov.id);
+                              setFixSavedNotice('Corrección manual deshecha.');
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-rose-500/20 text-xs text-rose-200 cursor-pointer"
+                          >
+                            Deshacer ({ov.action})
+                          </button>
+                        ))}
+                      </div>
+                      {fixSavedNotice && (
+                        <span className="text-[11px] text-emerald-300">{fixSavedNotice}</span>
+                      )}
+                    </div>
+                  </form>
                 )}
 
                 <div className="relative">
@@ -881,13 +1042,90 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 {detailItem.director && (
                   <div>
                     <div className="text-xs text-slate-400 mb-1">Dirección</div>
-                    <div className="text-sm text-slate-200">{detailItem.director}</div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedPerson((prev) => (prev === detailItem.director ? null : detailItem.director || null))
+                      }
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                        selectedPerson === detailItem.director
+                          ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                          : 'bg-white/[0.05] border-white/10 text-slate-200 hover:bg-white/10'
+                      }`}
+                    >
+                      <Users className="w-3 h-3" />
+                      <span>{detailItem.director}</span>
+                    </button>
                   </div>
                 )}
                 {detailItem.cast.length > 0 && (
                   <div className="sm:col-span-2">
-                    <div className="text-xs text-slate-400 mb-1">Reparto principal</div>
-                    <div className="text-sm text-slate-200">{detailItem.cast.join(', ')}</div>
+                    <div className="text-xs text-slate-400 mb-1.5">Reparto principal (pulsa un nombre para ver más títulos)</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {detailItem.cast.slice(0, 12).map((actor) => (
+                        <button
+                          key={actor}
+                          type="button"
+                          onClick={() => setSelectedPerson((prev) => (prev === actor ? null : actor))}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                            selectedPerson === actor
+                              ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                              : 'bg-white/[0.05] border-white/10 text-slate-200 hover:bg-white/10'
+                          }`}
+                        >
+                          {actor}
+                        </button>
+                      ))}
+                    </div>
+
+                    {selectedPerson && (
+                      <div className="mt-3 p-3.5 rounded-xl bg-[#121620] border border-sky-400/25">
+                        <div className="flex items-center justify-between gap-2 mb-2.5">
+                          <span className="text-xs font-semibold text-sky-200">
+                            Otros títulos en tu catálogo con {selectedPerson} ({relatedBySelectedPerson.length})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedPerson(null)}
+                            className="text-[11px] text-slate-400 hover:text-white cursor-pointer"
+                          >
+                            Cerrar
+                          </button>
+                        </div>
+                        {relatedBySelectedPerson.length === 0 ? (
+                          <div className="text-xs text-slate-400">
+                            No hay otros títulos con {selectedPerson} cargados actualmente en tu catálogo.
+                          </div>
+                        ) : (
+                          <div className="flex gap-2.5 overflow-x-auto no-scrollbar pb-1">
+                            {relatedBySelectedPerson.map((rel) => (
+                              <button
+                                key={rel.id}
+                                type="button"
+                                onClick={() => {
+                                  setDetailItem(rel);
+                                  setSelectedPerson(null);
+                                }}
+                                className="w-[106px] shrink-0 text-left group cursor-pointer"
+                              >
+                                <div className="aspect-[2/3] rounded-lg overflow-hidden bg-black/50 border border-white/10 group-hover:border-white/40">
+                                  <MediaArtwork
+                                    src={rel.poster}
+                                    alt={rel.title}
+                                    title={rel.title}
+                                    palette={rel.artworkPalette}
+                                    variant="poster"
+                                  />
+                                </div>
+                                <div className="text-[11px] text-slate-200 group-hover:text-white font-medium truncate mt-1">
+                                  {rel.title}
+                                </div>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -983,8 +1221,10 @@ export const DetailModal: React.FC<DetailModalProps> = ({
               {detailItem.kind === 'series' && (seasonTabs.length > 0 || xtreamEpisodesLoading || xtreamEpisodesError) && (
                 <div className="pt-4 border-t border-white/[0.08]">
                   <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-                    <div className="flex items-center gap-3">
-                      <h3 className="font-display text-base font-bold text-white">Episodios</h3>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="font-display text-base font-bold text-white">
+                        Episodios ({seasonEpisodes.length})
+                      </h3>
                       {seasonEpisodes.length > 0 && (
                         <button
                           type="button"
@@ -1005,6 +1245,27 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                           <span>{allSeasonWatched ? 'Temporada vista' : 'Marcar temporada vista'}</span>
                         </button>
                       )}
+                      {allSeriesEpisodeIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => markSeriesWatched(detailItem.id, allSeriesEpisodeIds, !isWatched)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-white/10 bg-white/[0.05] hover:bg-white/10 text-xs font-medium text-slate-300 hover:text-white cursor-pointer"
+                        >
+                          <span>{isWatched ? 'Desmarcar serie' : 'Marcar serie vista'}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => updateSettings({ hideEpisodeSpoilers: !hideSpoilers })}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                          hideSpoilers
+                            ? 'bg-amber-400/15 border-amber-400/40 text-amber-200'
+                            : 'bg-white/[0.05] border-white/10 text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        {hideSpoilers ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                        <span>{hideSpoilers ? 'Spoilers ocultos' : 'Ocultar spoilers'}</span>
+                      </button>
                     </div>
                     {seasonTabs.length > 0 && (
                       <div className="flex flex-wrap items-center gap-1.5 bg-[#121620] p-1 rounded-lg border border-white/[0.08]">
@@ -1025,6 +1286,15 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                       </div>
                     )}
                   </div>
+
+                  {missingEpisodeCount > 0 && (
+                    <div className="mb-3 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-400/25 text-xs text-amber-200 flex items-center gap-2">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        Faltan {missingEpisodeCount} episodio(s) numerado(s) en la Temporada {selectedSeason} en tus fuentes actuales.
+                      </span>
+                    </div>
+                  )}
 
                   {(seasonLoading || xtreamEpisodesLoading) && seasonEpisodes.length === 0 ? (
                     <div className="space-y-3">
@@ -1062,14 +1332,16 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                             className="flex flex-col sm:flex-row gap-3.5 p-3 rounded-xl bg-[#121620] border border-white/[0.08] hover:border-white/20 transition-colors"
                           >
                             <div className="relative w-full sm:w-44 aspect-video rounded-lg overflow-hidden shrink-0 bg-[#090B10]">
-                              <MediaArtwork
-                                src={ep.thumbnail || detailItem.backdrop}
-                                alt={ep.title}
-                                title={`E${ep.episodeNumber}`}
-                                palette={ep.artworkPalette || detailItem.artworkPalette}
-                                variant="thumb"
-                                showTitleOnFallback={false}
-                              />
+                              <div className={hideSpoilers && !epWatched ? 'blur-md scale-105 transition-all' : ''}>
+                                <MediaArtwork
+                                  src={ep.thumbnail || detailItem.backdrop}
+                                  alt={ep.title}
+                                  title={`E${ep.episodeNumber}`}
+                                  palette={ep.artworkPalette || detailItem.artworkPalette}
+                                  variant="thumb"
+                                  showTitleOnFallback={false}
+                                />
+                              </div>
                               {playableEpSource && (
                                 <button
                                   type="button"
@@ -1100,7 +1372,9 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                                   </span>
                                 </div>
                                 <p className="text-xs text-slate-400 mt-1 line-clamp-2">
-                                  {ep.synopsis || '(Sin sinopsis en castellano)'}
+                                  {hideSpoilers && !epWatched
+                                    ? 'Sinopsis oculta para evitar spoilers (episodio pendiente).'
+                                    : ep.synopsis || '(Sin sinopsis en castellano)'}
                                 </p>
                               </div>
 
@@ -1135,15 +1409,15 @@ export const DetailModal: React.FC<DetailModalProps> = ({
               )}
             </div>
 
-            {/* Right col: User Sources Availability Panel (State A / B / C) */}
-            <div className="space-y-4">
+            {/* Right col: All Evaluated Sources (Plex -> IPTV -> Stremio strict priority) */}
+            <div id="detail-sources-panel" className="space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="font-display text-sm font-semibold text-white flex items-center gap-2">
-                  <Layers className="w-4 h-4 text-sky-400" />
+                  <Layers className="w-4 h-4 text-amber-400" />
                   <span>
-                    {rankedSources.length > 0
-                      ? `Todas tus fuentes disponibles (${rankedSources.length})`
-                      : 'Disponibilidad en tus fuentes'}
+                    {playbackDecision.evaluatedSources.length > 0
+                      ? `Fuentes (${playbackDecision.evaluatedSources.length}) · Plex → IPTV → Stremio`
+                      : 'Disponibilidad en tus proveedores'}
                   </span>
                 </h3>
                 <button
@@ -1157,111 +1431,128 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 </button>
               </div>
 
+              {detailItem.editions && detailItem.editions.length > 1 && (
+                <div className="p-2.5 rounded-xl bg-white/[0.04] border border-white/[0.08] text-xs text-slate-300">
+                  <span className="font-semibold text-white">Ediciones detectadas: </span>
+                  {detailItem.editions.map((ed) => ed.label).join(' · ')}
+                </div>
+              )}
+
               {scanningSources && rankedSources.length === 0 ? (
                 <DetailPanelSkeleton />
               ) : rankedSources.length > 0 ? (
                 <div className="space-y-2.5">
-                  {visualState === 'upcoming' && (
-                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-400/25 text-xs text-amber-200">
-                      Título pendiente de estreno oficial ({releaseState.formattedDateEs}), pero detectamos{' '}
-                      {rankedSources.length} coincidencia(s) en tus fuentes conectadas:
-                    </div>
-                  )}
+                  {playbackDecision.evaluatedSources
+                    .filter((ev) => !ev.source.isP2p)
+                    .map((ev) => {
+                      const src = ev.source;
+                      const meta = SOURCE_TYPE_META[src.sourceType];
+                      const lowQ = isLowQualityStream(src);
+                      const isWinner = ev.isRecommended;
 
-                  {playableSources.map((src, idx) => {
-                    const meta = SOURCE_TYPE_META[src.sourceType];
-                    const lowQ = isLowQualityStream(src);
-                    const isWinner = idx === 0 && visualState === 'available';
-
-                    return (
-                      <div
-                        key={src.id}
-                        className={`p-3.5 rounded-xl border transition-colors ${
-                          isWinner
-                            ? 'bg-white/[0.09] border-sky-400/40'
-                            : 'bg-[#121620] border-white/[0.08] hover:border-white/20'
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-2 mb-2">
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span
-                                className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-black/50 border border-white/10"
-                                style={{ color: meta.color }}
-                              >
-                                {getSourceOriginShortName(src.sourceType)}
-                              </span>
-                              {isWinner && !lowQ && (
-                                <span className="text-[10px] font-semibold text-emerald-300">
-                                  ★ Mejor calidad
-                                </span>
-                              )}
-                              {lowQ && (
-                                <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-300 bg-amber-500/15 px-1.5 py-0.5 rounded">
-                                  <AlertTriangle className="w-3 h-3" />
-                                  Baja calidad
-                                </span>
-                              )}
-                            </div>
-
-                            <div className="text-sm font-semibold text-white truncate mt-1">
-                              {src.serverName}
-                            </div>
-                            {src.streamTitle && (
-                              <div className="text-[11px] text-slate-300 truncate mt-0.5">{src.streamTitle}</div>
-                            )}
-                            <div className="text-xs text-slate-400 mt-0.5 flex flex-wrap items-center gap-1.5">
-                              <span>{src.format.toUpperCase()}</span>
-                              {src.language && (
-                                <>
-                                  <span>·</span>
-                                  <span className="text-slate-200">{src.language}</span>
-                                </>
-                              )}
-                              {src.codec && (
-                                <>
-                                  <span>·</span>
-                                  <span className="font-mono text-slate-300">{src.codec}</span>
-                                </>
-                              )}
-                              {src.fileSize && (
-                                <>
-                                  <span>·</span>
-                                  <span className="font-mono text-slate-300">{src.fileSize}</span>
-                                </>
-                              )}
-                              {src.bitrateMbps ? ` · ${src.bitrateMbps} Mbps` : ''}
-                            </div>
-                          </div>
-
-                          <span
-                            className={`font-mono text-xs font-bold shrink-0 px-2 py-0.5 rounded-md ${
-                              lowQ
-                                ? 'bg-amber-500/15 text-amber-300'
-                                : 'bg-sky-500/15 text-sky-300'
-                            }`}
-                          >
-                            {src.quality}
-                          </span>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onPlay(detailItem, src, detailItem.kind === 'series' ? nextEpisode : undefined)
-                          }
-                          className={`w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      return (
+                        <div
+                          key={src.id}
+                          className={`p-3.5 rounded-xl border transition-colors ${
                             isWinner
-                              ? 'bg-white text-[#090B10] hover:bg-slate-200'
-                              : 'bg-white/[0.08] text-white hover:bg-white/[0.16]'
+                              ? 'bg-emerald-500/[0.09] border-emerald-400/45'
+                              : 'bg-[#121620] border-white/[0.08] hover:border-white/20'
                           }`}
                         >
-                          <Play className="w-3.5 h-3.5 fill-current" />
-                          <span>Reproducir en {getSourceOriginShortName(src.sourceType)}</span>
-                        </button>
-                      </div>
-                    );
-                  })}
+                          <div className="flex items-start justify-between gap-2 mb-2">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span
+                                  className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-black/50 border border-white/10"
+                                  style={{ color: meta.color }}
+                                >
+                                  {getProviderDisplayName(src.sourceType)}
+                                </span>
+                                <span
+                                  className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                                    ev.castilian.isConfirmedCastilian
+                                      ? 'bg-emerald-500/15 text-emerald-300'
+                                      : 'bg-amber-500/15 text-amber-200'
+                                  }`}
+                                >
+                                  {ev.castilian.label}
+                                </span>
+                                {isWinner && (
+                                  <span className="text-[10px] font-bold text-emerald-300">
+                                    ★ Recomendada
+                                  </span>
+                                )}
+                                {!ev.isAvailable && (
+                                  <span className="text-[10px] font-semibold text-rose-300">
+                                    Proveedor desconectado
+                                  </span>
+                                )}
+                                {src.editionLabel && src.edition && src.edition !== 'theatrical' && (
+                                  <span className="text-[10px] font-medium text-sky-300">
+                                    {src.editionLabel}
+                                  </span>
+                                )}
+                                {lowQ && (
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-300 bg-amber-500/15 px-1.5 py-0.5 rounded">
+                                    <AlertTriangle className="w-3 h-3" />
+                                    Baja calidad
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="text-sm font-semibold text-white truncate mt-1">
+                                {src.serverName}
+                              </div>
+                              {src.streamTitle && (
+                                <div className="text-[11px] text-slate-300 truncate mt-0.5">{src.streamTitle}</div>
+                              )}
+                              <div className="text-xs text-slate-400 mt-0.5 flex flex-wrap items-center gap-1.5">
+                                <span>{src.format.toUpperCase()}</span>
+                                {src.codec && (
+                                  <>
+                                    <span>·</span>
+                                    <span className="font-mono text-slate-300">{src.codec}</span>
+                                  </>
+                                )}
+                                {src.fileSize && (
+                                  <>
+                                    <span>·</span>
+                                    <span className="font-mono text-slate-300">{src.fileSize}</span>
+                                  </>
+                                )}
+                                {src.bitrateMbps ? ` · ${src.bitrateMbps} Mbps` : ''}
+                              </div>
+                            </div>
+
+                            <span
+                              className={`font-mono text-xs font-bold shrink-0 px-2 py-0.5 rounded-md ${
+                                lowQ
+                                  ? 'bg-amber-500/15 text-amber-300'
+                                  : 'bg-white/10 text-white'
+                              }`}
+                            >
+                              {getCompactQualityLabel(src.quality)}
+                            </span>
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={!ev.isAvailable}
+                            onClick={() =>
+                              onPlay(detailItem, src, detailItem.kind === 'series' ? nextEpisode : undefined)
+                            }
+                            className={`w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                              isWinner
+                                ? 'bg-white text-[#07080B] hover:bg-slate-200'
+                                : 'bg-white/[0.08] text-white hover:bg-white/[0.16]'
+                            }`}
+                          >
+                            <Play className="w-3.5 h-3.5 fill-current" />
+                            <span>Reproducir en {getSourceOriginShortName(src.sourceType)}</span>
+                          </button>
+                        </div>
+                      );
+                    })}
 
                   {/* P2P / Torrent Stremio Streams (Never sent to HTML5 <video>) */}
                   {p2pSources.length > 0 && (

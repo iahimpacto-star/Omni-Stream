@@ -1,0 +1,2039 @@
+Actúa como un equipo senior especializado en desarrollo de aplicaciones multimedia nativas para Android, Android TV, Google TV, Kotlin, Jetpack Compose, Media3, ExoPlayer, Plex, Stremio, IPTV, reconocimiento de metadatos y optimización de rendimiento.
+
+Estas instrucciones sustituyen todas las instrucciones anteriores que sean incompatibles con este documento.
+
+Tu misión es analizar, modificar, mejorar y completar la aplicación multimedia que ya estamos desarrollando.
+
+Quiero una aplicación profesional, extremadamente rápida, ligera, elegante, estable y sencilla.
+
+La aplicación debe unificar completamente Plex, Stremio e IPTV dentro de una única experiencia multimedia.
+
+El usuario debe limitarse a encontrar una película, serie o canal y pulsar reproducir.
+
+La aplicación decidirá automáticamente desde qué proveedor reproducir el contenido.
+
+No quiero una maqueta visual ni una demostración con datos ficticios.
+
+Quiero funcionalidades reales y verificables.
+
+══════════════════════════════════════
+1. OBJETIVO DEFINITIVO
+══════════════════════════════════════
+
+La aplicación tendrá exclusivamente estas integraciones:
+
+1. Plex.
+2. Stremio.
+3. IPTV.
+
+IPTV incluirá obligatoriamente:
+
+- Televisión en directo.
+- Películas bajo demanda.
+- Series bajo demanda.
+- Temporadas.
+- Episodios.
+- Guía electrónica EPG.
+
+Las películas y series procedentes de IPTV se integrarán completamente con las películas y series de Plex y Stremio.
+
+No deben existir tres catálogos independientes.
+
+Debe existir un único catálogo multimedia inteligente.
+
+REFERENCIAS PRINCIPALES
+
+Películas y series:
+Nuvio.
+
+Televisión en directo:
+Plex Live TV.
+
+Funcionalidades IPTV:
+TiviMate.
+
+Motor de reproducción:
+AndroidX Media3 ExoPlayer.
+
+Idioma:
+Exclusivamente castellano de España.
+
+Plataformas:
+Android TV, Google TV y teléfonos móviles Android.
+
+══════════════════════════════════════
+2. REVISIÓN DEL PROYECTO EXISTENTE
+══════════════════════════════════════
+
+Antes de realizar cambios:
+
+- Analiza todos los archivos.
+- Identifica la arquitectura actual.
+- Comprueba las funcionalidades existentes.
+- Identifica errores.
+- Identifica código duplicado.
+- Revisa las integraciones actuales.
+- Revisa las dependencias.
+- Guarda un punto de restauración si es posible.
+
+Conserva las funcionalidades existentes que funcionen correctamente.
+
+No elimines credenciales, cuentas, conexiones, configuraciones, favoritos, listas o historiales.
+
+Si el proyecto actual es web y utiliza React, HTML o TypeScript, prepara una migración progresiva a Android nativo.
+
+No utilices una página web dentro de un WebView como solución definitiva.
+
+Si el entorno actual requiere un proyecto Android independiente, indícalo expresamente y prepara la migración sin destruir el proyecto original.
+
+No publiques en producción sin autorización.
+
+══════════════════════════════════════
+3. ARQUITECTURA Y TECNOLOGÍAS
+══════════════════════════════════════
+
+Utiliza preferentemente:
+
+- Kotlin.
+- Jetpack Compose.
+- Compose for TV.
+- Material 3.
+- AndroidX Media3.
+- ExoPlayer.
+- Room.
+- DataStore.
+- Kotlin Coroutines.
+- StateFlow.
+- OkHttp.
+- Coil.
+- WorkManager.
+- Android Keystore.
+- SQLite FTS para búsquedas locales.
+
+Utiliza versiones estables y compatibles.
+
+Comparte entre televisión y móvil:
+
+- Lógica de negocio.
+- Catálogo multimedia.
+- Integraciones.
+- Motor de reproducción.
+- Procesamiento IPTV.
+- Gestión de metadatos.
+- Gestión de idiomas.
+- Sistema de reconocimiento.
+- Base de datos.
+- Historial.
+- Favoritos.
+- Caché.
+
+Desarrolla interfaces adaptadas individualmente para televisión y móvil.
+
+Dispositivo principal de referencia:
+
+Chromecast con Google TV 4K.
+
+Optimizar para dispositivos con 2 GB de memoria RAM.
+
+Evita frameworks innecesarios, código duplicado y dependencias pesadas.
+
+══════════════════════════════════════
+4. ANALIZAR EL CÓDIGO REAL DE NUVIO
+══════════════════════════════════════
+
+Accede directamente a estos repositorios:
+
+https://github.com/NuvioMedia/NuvioTV
+
+https://github.com/NuvioMedia/NuvioMobile
+
+https://github.com/NuvioMedia/NuvioTV/releases
+
+https://github.com/NuvioMedia/NuvioMobile/releases
+
+https://github.com/NuvioMedia/NuvioTV/issues/2530
+
+https://github.com/NuvioMedia/NuvioTV/blob/dev/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerViewModel.kt
+
+Analiza el código fuente, las versiones actuales y los componentes reales.
+
+Estudia especialmente:
+
+- Modern Layout.
+- Home.
+- Carruseles.
+- Hero principal.
+- Pantalla de búsqueda.
+- Fichas de películas.
+- Fichas de series.
+- Temporadas.
+- Episodios.
+- Selector de fuentes.
+- Navegación.
+- Gestión del foco.
+- Reproductor.
+- Animaciones.
+- Colores.
+- Márgenes.
+- Tipografías.
+- Proporciones.
+- Gestión de imágenes.
+
+Quiero la máxima fidelidad visual posible respecto a Nuvio.
+
+No diseñes una interfaz alternativa genérica.
+
+Utiliza el diseño Modern de Nuvio TV como referencia principal para televisión.
+
+Utiliza Nuvio Mobile como referencia principal para teléfonos.
+
+Mantén el nombre, icono e identidad propia de nuestra aplicación.
+
+Comprueba las licencias GPL-3.0 antes de reutilizar código.
+
+Respeta las atribuciones y obligaciones de distribución correspondientes.
+
+Si una licencia es incompatible con nuestro proyecto, desarrolla una implementación independiente.
+
+No inventes haber consultado archivos a los que no hayas tenido acceso.
+
+══════════════════════════════════════
+5. DOCUMENTACIÓN TÉCNICA ADICIONAL
+══════════════════════════════════════
+
+Consulta también:
+
+PLEX
+
+https://developer.plex.tv/pms/
+
+https://support.plex.tv/
+
+STREMIO
+
+https://github.com/Stremio/stremio-addon-sdk
+
+https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/protocol.md
+
+TMDB
+
+https://developer.themoviedb.org/docs/finding-data
+
+ANDROID
+
+https://developer.android.com/topic/architecture/data-layer/offline-first
+
+IPTV Y RECONOCIMIENTO DE METADATOS
+
+https://github.com/m3ue/m3u-editor/issues/900
+
+https://github.com/m3ue/m3u-editor/issues/556
+
+https://github.com/m3ue/m3u-editor/discussions/678
+
+Utiliza estas referencias para comprender problemas reales relacionados con identificadores ausentes, duplicados, episodios y sincronización de catálogos.
+
+Verifica la compatibilidad con los proveedores reales.
+
+══════════════════════════════════════
+6. NAVEGACIÓN PRINCIPAL
+══════════════════════════════════════
+
+La aplicación tendrá únicamente:
+
+- Inicio.
+- Buscar.
+- Películas.
+- Series.
+- TV en directo.
+- Mi lista.
+- Ajustes.
+
+No quiero apartados principales independientes para películas de Plex, películas IPTV o películas Stremio.
+
+Todos los contenidos deben convivir dentro de las mismas secciones.
+
+Permite filtrar por proveedor cuando el usuario lo solicite.
+
+Los documentales aparecerán dentro de películas y series mediante género o categoría.
+
+La sección TV en directo estará dedicada exclusivamente a canales y programación.
+
+══════════════════════════════════════
+7. CATÁLOGO MULTIMEDIA UNIVERSAL
+══════════════════════════════════════
+
+Esta es la funcionalidad principal del proyecto.
+
+Construye un sistema de catálogo unificado que recopile, identifique, clasifique y relacione los contenidos disponibles en:
+
+- Plex.
+- IPTV VOD.
+- IPTV Series.
+- Stremio.
+
+Cada película debe tener una única ficha principal.
+
+Cada serie debe tener una única ficha principal.
+
+Cada episodio debe tener su propia relación de fuentes disponibles.
+
+Una película disponible en tres proveedores nunca debe aparecer tres veces en el catálogo si se confirma que es la misma obra.
+
+Separa los siguientes conceptos:
+
+A. Identidad de la obra.
+
+B. Edición o versión.
+
+C. Proveedor.
+
+D. Fuente de reproducción.
+
+E. Disponibilidad.
+
+F. Calidad.
+
+G. Idiomas.
+
+H. Estado de visualización.
+
+Ejemplo:
+
+PELÍCULA
+Gladiator II
+
+FUENTES
+
+Plex:
+Servidor principal.
+1080p.
+Castellano.
+
+IPTV:
+Proveedor IPTV 1.
+2160p.
+Castellano.
+
+Stremio:
+Complemento compatible.
+1080p.
+Castellano.
+
+El resultado visual debe ser una única portada, una única ficha, un único historial y un único botón reproducir.
+
+Mantener internamente todas las fuentes disponibles.
+
+No eliminar las versiones alternativas al unificar el catálogo.
+
+══════════════════════════════════════
+8. MODELO DE DATOS UNIFICADO
+══════════════════════════════════════
+
+Diseña un modelo de datos equivalente a:
+
+MediaItem
+- Identificador interno permanente.
+- Tipo de contenido.
+- TMDB ID.
+- IMDb ID.
+- TVDB ID.
+- Título castellano.
+- Título original.
+- Títulos alternativos.
+- Año.
+- Fecha de estreno.
+- Duración.
+- Géneros.
+- Sinopsis.
+- Director.
+- Reparto.
+- Portada.
+- Imagen panorámica.
+- Logotipo.
+- Valoración.
+- Estado de identificación.
+
+MediaEdition
+- Identificador de edición.
+- Obra relacionada.
+- Versión cinematográfica.
+- Versión extendida.
+- Montaje del director.
+- Duración.
+
+MediaSource
+- Identificador interno.
+- Identificador del proveedor.
+- Tipo de proveedor.
+- Identificador original del contenido.
+- Servidor.
+- Biblioteca.
+- Calidad.
+- Resolución.
+- Códec.
+- HDR.
+- Idiomas.
+- Estado de disponibilidad.
+- Fecha de última comprobación.
+- Prioridad.
+- Identificador de reproducción.
+
+SeriesEpisode
+- Serie relacionada.
+- Temporada.
+- Episodio.
+- Título.
+- Fecha de emisión.
+- Duración.
+- Identificadores externos.
+- Orden de episodios.
+
+PlaybackProgress
+- Obra o episodio.
+- Edición.
+- Posición.
+- Duración.
+- Última reproducción.
+- Última fuente utilizada.
+
+Utiliza relaciones entre tablas.
+
+No utilices una misma URL de reproducción como identificador permanente de una película.
+
+Las URLs temporales pueden cambiar.
+
+Los identificadores internos del catálogo deben mantenerse aunque cambie el proveedor.
+
+══════════════════════════════════════
+9. MOTOR INTELIGENTE DE RECONOCIMIENTO
+══════════════════════════════════════
+
+Implementa un servicio interno denominado:
+
+MediaMatchingEngine
+
+Su función será identificar cuándo dos entradas de proveedores diferentes pertenecen a la misma película, serie o episodio.
+
+Utiliza un reconocimiento por niveles.
+
+NIVEL 1. IDENTIFICADORES EXTERNOS
+
+Comparar:
+
+- TMDB ID.
+- IMDb ID.
+- TVDB ID.
+- Identificadores externos incluidos en Plex.
+- Identificadores de metadatos de Stremio.
+- Identificadores incluidos en Xtream Codes.
+
+Extraer los campos disponibles en cada respuesta:
+
+- tmdb_id.
+- tmdb.
+- imdb_id.
+- imdb.
+- tvdb_id.
+- Otros campos equivalentes documentados.
+
+Validar los valores.
+
+No confundir identificadores internos del proveedor con identificadores externos.
+
+No comparar directamente un ID de película TMDB con un ID de serie TMDB.
+
+Incluir siempre el tipo de contenido y el espacio de identificadores.
+
+Si existen identificadores fiables contradictorios, no fusionar automáticamente.
+
+NIVEL 2. NORMALIZACIÓN DE TÍTULOS
+
+Conservar el título original del proveedor.
+
+Crear adicionalmente un título normalizado para búsquedas y coincidencias.
+
+Detectar y separar etiquetas como:
+
+- ES.
+- ESP.
+- CAST.
+- CASTELLANO.
+- SPAIN.
+- FHD.
+- FULLHD.
+- UHD.
+- HD.
+- SD.
+- 4K.
+- 1080P.
+- 720P.
+- 2160P.
+- HDR.
+- HDR10.
+- HEVC.
+- H265.
+- H264.
+- DUAL.
+- MULTI.
+- WEB-DL.
+- BLURAY.
+- REMUX.
+
+Eliminar estas etiquetas del título de comparación únicamente cuando sean elementos técnicos independientes.
+
+No eliminar palabras pertenecientes al título real.
+
+Normalizar:
+
+- Mayúsculas y minúsculas.
+- Tildes.
+- Espacios.
+- Guiones.
+- Separadores.
+- Corchetes.
+- Paréntesis técnicos.
+- Puntuación.
+- Numeración romana y arábiga cuando corresponda.
+
+Extraer el año de estreno sin eliminar números que formen parte del título.
+
+Ejemplos:
+
+ES | DUNE PARTE DOS (2024) 4K
+
+Dune: Part Two [CAST] 2160p
+
+Dune Parte 2 FHD
+
+Dune: Parte dos
+
+Deben analizarse como posibles coincidencias.
+
+NIVEL 3. TÍTULOS ALTERNATIVOS
+
+Consultar cuando sea necesario:
+
+- Título castellano.
+- Título original.
+- Título internacional.
+- Títulos alternativos.
+- Traducciones.
+- Año de estreno.
+
+Utilizar TMDB mediante sus mecanismos autorizados cuando esté configurado y sea necesario.
+
+Consultar primero el índice local.
+
+No realizar una petición externa por cada película en cada inicio.
+
+NIVEL 4. COINCIDENCIA APROXIMADA
+
+Implementar algoritmos ligeros de similitud textual.
+
+Evaluar:
+
+- Distancia Levenshtein.
+- Jaro-Winkler.
+- Similitud por conjuntos de palabras.
+- Coincidencia de términos relevantes.
+- Coincidencia de subtítulos de películas.
+
+Utilizar una combinación apropiada según el tamaño de los datos.
+
+No comparar cada película contra todas las películas existentes.
+
+Reducir candidatos mediante índices por tipo, título, año e identificadores.
+
+NIVEL 5. METADATOS ADICIONALES
+
+Comparar:
+
+- Año de estreno.
+- Duración.
+- Director.
+- Reparto principal.
+- Géneros.
+- País.
+- Sinopsis.
+- Fecha de emisión.
+
+Utilizar estos datos para confirmar o descartar coincidencias.
+
+Tener en cuenta diferencias legítimas de fechas entre festivales, estrenos internacionales y España.
+
+NIVEL 6. RECONOCIMIENTO DE CARÁTULAS
+
+Utilizar las carátulas como evidencia complementaria.
+
+Analizar:
+
+- Rutas de imágenes TMDB.
+- Nombre de archivo de la imagen.
+- Coincidencia con imágenes previamente identificadas.
+- URL normalizada.
+- Hash exacto cuando corresponda.
+- Hash perceptual pHash o dHash.
+
+Procesar miniaturas de baja resolución para minimizar consumo.
+
+Guardar los resultados en caché.
+
+No descargar todas las carátulas del catálogo únicamente para realizar comparaciones.
+
+Utilizar este método principalmente en coincidencias ambiguas.
+
+No asumir que el nombre de archivo de una carátula TMDB contiene necesariamente el identificador numérico de la película.
+
+No fusionar dos contenidos exclusivamente porque tengan la misma carátula.
+
+Ignorar imágenes genéricas, imágenes vacías y logotipos utilizados para numerosos títulos.
+
+NIVEL 7. CORRECCIÓN MANUAL
+
+Implementar una función discreta:
+
+"Corregir identificación"
+
+Permitir:
+
+- Buscar manualmente el título correcto.
+- Associar una entrada IPTV con una película existente.
+- Unir duplicados.
+- Separar coincidencias incorrectas.
+- Seleccionar otra carátula.
+- Deshacer una asociación.
+
+Guardar permanentemente las correcciones manuales.
+
+Las actualizaciones posteriores deben respetarlas.
+
+══════════════════════════════════════
+10. SISTEMA DE CONFIANZA
+══════════════════════════════════════
+
+Implementa un sistema de puntuación de coincidencias.
+
+Utiliza inicialmente estos valores orientativos, ajustándolos mediante pruebas reales.
+
+Identificador externo fiable y consistente:
+Coincidencia directa.
+
+Puntuación alta:
+90-100 puntos.
+Fusionar automáticamente si no existen contradicciones.
+
+Puntuación intermedia:
+75-89 puntos.
+Buscar metadatos adicionales antes de decidir.
+
+Puntuación inferior:
+Menos de 75 puntos.
+Mantener entradas separadas.
+
+No utilizar estos umbrales como probabilidades estadísticas.
+
+Calibrarlos mediante pruebas con títulos conocidos.
+
+Evitar especialmente falsos positivos en:
+
+- Remakes.
+- Secuelas.
+- Películas con títulos idénticos.
+- Versiones de diferentes años.
+- Versiones extendidas.
+- Películas y series con el mismo nombre.
+- Episodios especiales.
+- Documentales con títulos similares.
+
+Ejemplos que nunca deben confundirse:
+
+Dune de 1984 y Dune de 2021.
+
+Gladiator de 2000 y Gladiator II de 2024.
+
+It de 1990 e It de 2017.
+
+The Office británica y The Office estadounidense.
+
+Las versiones extendidas pueden compartir ficha principal, pero conservarán una edición diferenciada.
+
+══════════════════════════════════════
+11. RECONOCIMIENTO AVANZADO DE SERIES
+══════════════════════════════════════
+
+Unificar una serie independientemente de que sus temporadas estén distribuidas entre diferentes proveedores.
+
+Ejemplo:
+
+Temporada 1 disponible en Plex.
+Temporada 2 disponible en IPTV.
+Temporada 3 disponible en Stremio.
+
+El usuario debe encontrar una única serie con las tres temporadas disponibles.
+
+Identificar formatos como:
+
+S01E01.
+S1E1.
+1x01.
+01x01.
+T01E01.
+T1E1.
+Temporada 1 Episodio 1.
+Temporada 1 Capítulo 1.
+Capítulo 01.
+Episodio 01.
+
+Utilizar:
+
+- Identificador de serie.
+- Identificador de episodio.
+- Temporada.
+- Número de episodio.
+- Título del episodio.
+- Fecha de emisión.
+- Duración.
+
+No asumir que todos los proveedores siguen el mismo orden de episodios.
+
+Distinguir:
+
+- Orden de emisión.
+- Orden DVD.
+- Numeración absoluta.
+- Episodios especiales.
+- Temporada cero.
+- Episodios dobles.
+
+Cuando exista una discrepancia, comprobar título, fecha e identificadores antes de fusionar.
+
+La disponibilidad y recomendación deberán calcularse individualmente para cada episodio.
+
+No indicar que una temporada completa está disponible cuando solo existen algunos capítulos.
+
+══════════════════════════════════════
+12. DISPONIBILIDAD EN CADA SERVIDOR
+══════════════════════════════════════
+
+En la ficha de cada película, serie y episodio, mostrar de forma discreta:
+
+Disponible en:
+
+PLEX
+IPTV
+STREMIO
+
+Utilizar pequeños indicadores visuales coherentes con Nuvio.
+
+Estados:
+
+- Disponible.
+- Recomendada.
+- Pendiente de comprobación.
+- Sin conexión.
+- Sin castellano confirmado.
+- Sin fuentes compatibles.
+- No disponible.
+
+Cuando Plex tenga varios servidores, mostrar el nombre del servidor correspondiente.
+
+Cuando IPTV tenga varios proveedores, indicar cuál contiene el contenido.
+
+Cuando Stremio tenga varios complementos, indicar cuáles proporcionan fuentes compatibles.
+
+No confundir que una película aparezca en un catálogo con que exista una fuente reproducible.
+
+Stremio puede mostrar metadatos sin proporcionar enlaces de reproducción.
+
+Comprobar el recurso stream correspondiente a la película o episodio antes de confirmar disponibilidad.
+
+No consultar todos los complementos para todas las películas al iniciar la aplicación.
+
+Resolver las fuentes de forma progresiva al abrir una ficha o pulsar reproducir.
+
+══════════════════════════════════════
+13. RECOMENDACIÓN AUTOMÁTICA DE SERVIDOR
+══════════════════════════════════════
+
+Implementa un servicio interno:
+
+PlaybackDecisionEngine
+
+Este servicio será responsable de seleccionar automáticamente la mejor fuente.
+
+ORDEN OBLIGATORIO DE PROVEEDORES
+
+PRIMERO: PLEX.
+SEGUNDO: IPTV.
+TERCERO: STREMIO.
+
+Este orden tiene prioridad sobre la resolución de vídeo.
+
+Ejemplo:
+
+Plex 1080p.
+IPTV 4K.
+Stremio 4K.
+
+Seleccionar Plex 1080p.
+
+Ejemplo:
+
+Plex 720p.
+IPTV 1080p.
+Stremio 4K.
+
+Seleccionar Plex 720p si cumple las condiciones de idioma, disponibilidad y compatibilidad.
+
+Ejemplo:
+
+Plex únicamente en inglés.
+IPTV 1080p castellano.
+Stremio 4K castellano.
+
+Seleccionar IPTV 1080p castellano.
+
+Ejemplo:
+
+Plex no disponible.
+IPTV no disponible.
+Stremio 4K castellano.
+
+Seleccionar Stremio 4K castellano.
+
+Ejemplo:
+
+Plex servidor 1 1080p.
+Plex servidor 2 4K.
+
+Seleccionar Plex servidor 2 4K si es compatible y accesible.
+
+Dentro de cada proveedor, ordenar por:
+
+1. Castellano confirmado.
+2. Disponibilidad y permisos.
+3. Compatibilidad con el dispositivo.
+4. Resolución.
+5. Calidad de imagen verificable.
+6. Reproducción directa.
+7. Estabilidad.
+8. Velocidad de inicio.
+9. Historial de errores.
+
+Excluir previamente cualquier fuente que no sea válida.
+
+No utilizar una puntuación ponderada que permita a un proveedor inferior superar a Plex únicamente por tener mayor resolución.
+
+Utilizar una ordenación jerárquica estricta.
+
+CALIDAD DE VÍDEO
+
+1. 2160p / 4K.
+2. 1080p / Full HD.
+3. 720p / HD.
+4. Resoluciones inferiores compatibles.
+
+No seleccionar una fuente que el dispositivo no pueda reproducir correctamente.
+
+No considerar automáticamente HDR o Dolby Vision mejores si el dispositivo conectado no es compatible.
+
+══════════════════════════════════════
+14. REPRODUCCIÓN CON UN SOLO BOTÓN
+══════════════════════════════════════
+
+La ficha tendrá un botón principal:
+
+▶ REPRODUCIR
+
+Si existe progreso:
+
+▶ CONTINUAR
+
+Al pulsarlo:
+
+1. Identificar la película, edición o episodio.
+2. Consultar las fuentes existentes.
+3. Actualizar las comprobaciones necesarias.
+4. Filtrar idiomas.
+5. Filtrar fuentes incompatibles.
+6. Aplicar prioridad Plex, IPTV y Stremio.
+7. Seleccionar la mejor calidad del proveedor ganador.
+8. Resolver la dirección de reproducción vigente.
+9. Iniciar el reproductor.
+10. Recuperar el progreso.
+
+No mostrar ventanas intermedias innecesarias.
+
+No obligar a seleccionar servidor, resolución o idioma.
+
+Incluir un botón secundario:
+
+"Ver fuentes"
+
+Desde este botón permitir seleccionar otra fuente manualmente.
+
+Mostrar discretamente la recomendación automática:
+
+Plex · 1080p · Castellano · Recomendada.
+
+La recomendación debe recalcularse si cambia la disponibilidad.
+
+══════════════════════════════════════
+15. CAMBIO AUTOMÁTICO ANTE FALLOS
+══════════════════════════════════════
+
+Si la fuente seleccionada falla:
+
+1. Comprobar si existe otra fuente válida del mismo proveedor.
+2. Probar una calidad inferior compatible.
+3. Pasar al siguiente proveedor.
+4. Mantener el progreso cuando sea posible.
+
+Ejemplo:
+
+Plex 4K falla.
+Plex 1080p falla.
+IPTV 4K disponible.
+Continuar desde IPTV 4K.
+
+Si IPTV también falla:
+
+Probar Stremio.
+
+Aplicar tiempos de espera razonables.
+
+No mantener al usuario esperando indefinidamente.
+
+Cancelar conexiones anteriores.
+
+No realizar múltiples reproducciones simultáneas.
+
+No utilizar conexiones adicionales innecesarias del proveedor IPTV.
+
+Si cambia la fuente durante la reproducción:
+
+- Mantener la posición si la edición coincide.
+- Comprobar que la duración sea equivalente.
+- Evitar saltos incorrectos en versiones extendidas.
+- Informar discretamente del cambio.
+
+No cambiar automáticamente de proveedor durante una reproducción estable únicamente porque aparezca otro de mayor prioridad.
+
+══════════════════════════════════════
+16. ACTUALIZACIÓN AUTOMÁTICA AL INICIAR
+══════════════════════════════════════
+
+Esta funcionalidad es obligatoria.
+
+Cada vez que el usuario abra la aplicación o vuelva a utilizarla desde segundo plano:
+
+- Mostrar inmediatamente los datos locales disponibles.
+- Iniciar una comprobación de actualizaciones.
+- Consultar el estado de Plex.
+- Consultar cambios en las listas IPTV.
+- Consultar películas IPTV.
+- Consultar series IPTV.
+- Actualizar los catálogos configurados de Stremio.
+- Comprobar nuevos episodios.
+- Actualizar disponibilidad.
+- Actualizar progreso.
+- Comprobar vigencia de EPG.
+- Ejecutar reconocimiento de contenidos nuevos.
+- Actualizar los carruseles afectados.
+
+La aplicación debe permitir navegar mientras se actualiza.
+
+No mostrar una pantalla de carga completa cada vez que se inicia.
+
+Mostrar un pequeño indicador discreto:
+
+"Actualizando contenido…"
+
+Cuando termine, retirar el indicador sin interrumpir al usuario.
+
+Implementar un botón adicional de actualización manual.
+
+Si el usuario entra varias veces consecutivas:
+
+- Comprobar el estado en cada entrada.
+- Reutilizar sincronizaciones activas.
+- Evitar solicitudes completas duplicadas.
+- Aplicar una ventana breve de deduplicación a tareas costosas.
+
+No bloquear la reproducción para esperar una actualización global.
+
+══════════════════════════════════════
+17. SINCRONIZACIÓN INCREMENTAL
+══════════════════════════════════════
+
+Implementar un servicio:
+
+CatalogSyncManager
+
+Diferenciar entre:
+
+- Primera importación.
+- Apertura normal.
+- Actualización manual.
+- Actualización completa.
+- Recuperación tras pérdida de conexión.
+
+Utilizar cuando estén disponibles:
+
+- Identificadores del proveedor.
+- Fechas de modificación.
+- Fechas de incorporación.
+- ETag.
+- Last-Modified.
+- Comparación de huellas de registros.
+- Paginación.
+- Actualizaciones diferenciales.
+
+No volver a procesar todo el catálogo si únicamente han cambiado unos pocos contenidos.
+
+No confiar exclusivamente en la fecha de modificación cuando el proveedor no sea fiable.
+
+Realizar reconciliaciones completas periódicas y controladas.
+
+PLEX
+
+Comprobar bibliotecas, cambios recientes, progreso y disponibilidad.
+
+IPTV
+
+Actualizar las listas y comparar identificadores.
+
+Mantener las relaciones de títulos que no hayan cambiado.
+
+STREMIO
+
+Actualizar los catálogos configurados y las páginas relevantes.
+
+No intentar descargar todo el universo de contenidos disponibles en Stremio.
+
+No resolver todos los enlaces multimedia del catálogo durante el inicio.
+
+SERIES XTREAM CODES
+
+Utilizar:
+
+- get_series.
+- get_series_info.
+- get_vod_streams.
+- get_vod_info.
+- get_live_streams.
+
+Adaptarse a las capacidades reales del proveedor.
+
+El listado inicial de series puede no contener los episodios.
+
+No ejecutar miles de consultas get_series_info cada vez que se inicia la aplicación.
+
+Priorizar:
+
+1. Series que el usuario está viendo.
+2. Series favoritas.
+3. Series añadidas recientemente.
+4. Series modificadas.
+5. Series consultadas por el usuario.
+6. Resto del catálogo mediante actualización progresiva.
+
+Si el proveedor no incluye fechas fiables, utilizar una estrategia de revisión por lotes rotativos con límites de concurrencia.
+
+No eliminar contenidos porque un proveedor no haya respondido.
+
+Conservar la última información válida.
+
+Eliminar o desactivar las fuentes únicamente después de confirmar una sincronización completa y correcta.
+
+Si se pierde Internet:
+
+- Seguir mostrando el catálogo almacenado.
+- Indicar la falta de conexión.
+- Reanudar sincronización al recuperarla.
+
+══════════════════════════════════════
+18. CASTELLANO DE ESPAÑA EXCLUSIVO
+══════════════════════════════════════
+
+Configuración obligatoria:
+
+Interfaz: español de España.
+Metadatos: español de España.
+Región: España.
+Zona horaria: Europe/Madrid.
+Audio: castellano de España.
+Subtítulos: desactivados.
+
+Excluir de la reproducción automática:
+
+- Español latinoamericano.
+- Inglés.
+- Francés.
+- Portugués.
+- Italiano.
+- Otros idiomas.
+- Versiones originales.
+- VOSE.
+- Idiomas desconocidos.
+
+Reconocer:
+
+- es-ES.
+- CAST.
+- Castellano.
+- Español España.
+- Spanish Spain.
+
+No considerar automáticamente ESP, SPA, ES o Spanish como castellano confirmado cuando falte información regional.
+
+Priorizar:
+
+1. Pistas de audio verificadas.
+2. Confirmación manual guardada.
+3. Metadatos fiables.
+4. Etiquetas explícitas del proveedor.
+5. Estimaciones del nombre de archivo.
+
+Permitir que el usuario identifique como castellano una categoría IPTV concreta bajo su responsabilidad.
+
+Si una fuente contiene varios idiomas, seleccionar automáticamente la pista castellana.
+
+No descartar una película multidioma si incluye castellano.
+
+Verificar las pistas disponibles al preparar el reproductor cuando no puedan conocerse de antemano.
+
+Si la pista de audio real contradice los metadatos, detener esa selección y comprobar otra fuente.
+
+No reproducir automáticamente contenido en otro idioma.
+
+══════════════════════════════════════
+19. DISEÑO VISUAL NUVIO
+══════════════════════════════════════
+
+Aplicar la máxima fidelidad visual a Nuvio en:
+
+- Inicio.
+- Películas.
+- Series.
+- Búsqueda.
+- Mi lista.
+- Fichas.
+- Temporadas.
+- Episodios.
+- Reproductor.
+
+Utilizar:
+
+- Fondo negro cinematográfico.
+- Imágenes panorámicas.
+- Degradados oscuros.
+- Logotipo de contenido.
+- Portadas verticales.
+- Carruseles horizontales.
+- Animaciones discretas.
+- Transiciones suaves.
+- Gestión del foco consistente.
+
+El contenido seleccionado actualizará la imagen principal y su información.
+
+Evitar fondos de vídeo automáticos para ahorrar recursos.
+
+CARRUSELES
+
+- Continuar viendo.
+- Próximos episodios.
+- Películas añadidas recientemente.
+- Series añadidas recientemente.
+- Películas populares.
+- Series populares.
+- Documentales.
+- Mi lista.
+
+Unificar los contenidos de todos los proveedores.
+
+No repetir la misma película en una fila por aparecer en varios servidores.
+
+Permitir reorganizar y ocultar filas.
+
+No llenar la interfaz de logotipos de proveedores.
+
+Mostrar los proveedores principalmente dentro de la ficha.
+
+══════════════════════════════════════
+20. INTEGRACIÓN PLEX
+══════════════════════════════════════
+
+Implementar:
+
+- Autenticación autorizada.
+- Vinculación mediante código.
+- Servidores personales.
+- Servidores compartidos.
+- Selección de bibliotecas.
+- Películas.
+- Series.
+- Temporadas.
+- Episodios.
+- Colecciones.
+- Versiones disponibles.
+- Metadatos.
+- Identificadores externos disponibles.
+- Información de pistas.
+- Historial.
+- Continuar viendo.
+- Sincronización de progreso.
+- Direct Play.
+- Direct Stream.
+- Transcodificación del servidor cuando corresponda.
+
+Registrar por separado los diferentes servidores Plex.
+
+Respetar los permisos y las restricciones del servidor.
+
+No solicitar directamente la contraseña de Plex.
+
+No bloquear el funcionamiento de IPTV o Stremio si Plex está desconectado.
+
+══════════════════════════════════════
+21. INTEGRACIÓN STREMIO
+══════════════════════════════════════
+
+Implementar compatibilidad con:
+
+- Manifest.
+- Catalog.
+- Meta.
+- Stream.
+- Subtitles.
+- Identificadores y prefijos compatibles.
+- Complementos mediante URL.
+- Activación.
+- Desactivación.
+- Eliminación.
+- Prioridad.
+- Diagnóstico.
+
+Utilizar los identificadores correctos para películas y episodios según el protocolo y capacidades de cada complemento.
+
+Diferenciar claramente entre:
+
+- Contenido localizado.
+- Metadatos disponibles.
+- Complemento compatible.
+- Fuente encontrada.
+- Fuente reproducible.
+
+Priorizar fuentes directas autorizadas.
+
+No depender obligatoriamente de:
+
+- Real-Debrid.
+- AllDebrid.
+- TorBox.
+- Servicios adicionales de pago.
+
+No instalar motores torrent ni sistemas de descarga completa en esta versión.
+
+No ejecutar código remoto arbitrario.
+
+Aplicar límites de concurrencia y tiempos de espera.
+
+══════════════════════════════════════
+22. IPTV COMPLETA
+══════════════════════════════════════
+
+La IPTV deberá incluir obligatoriamente:
+
+- Televisión en directo.
+- Películas VOD.
+- Series VOD.
+- Temporadas.
+- Episodios.
+- EPG.
+
+Importación mediante:
+
+- URL M3U.
+- URL M3U8.
+- Archivo M3U.
+- Archivo M3U8.
+- Texto pegado.
+- Xtream Codes.
+- XMLTV.
+- XMLTV GZIP.
+
+Permitir varias listas y proveedores.
+
+Durante la importación:
+
+1. Comprobar conexión.
+2. Identificar categorías.
+3. Separar directo, películas y series.
+4. Identificar grupos españoles.
+5. Permitir seleccionar categorías.
+6. Importar únicamente los grupos autorizados.
+7. Normalizar los nombres.
+8. Extraer identificadores disponibles.
+9. Ejecutar el reconocimiento multimedia.
+10. Integrar películas y series con el catálogo universal.
+11. Actualizar la EPG.
+
+Permitir seleccionar por separado:
+
+- Grupos de canales.
+- Categorías de películas.
+- Categorías de series.
+
+Ocultar contenido adulto por defecto.
+
+Mantener el nombre original del proveedor internamente.
+
+No descargar los archivos de vídeo para identificar el contenido.
+
+Utilizar metadatos y consultas ligeras.
+
+══════════════════════════════════════
+23. TELEVISIÓN EN DIRECTO COMO PLEX TV
+══════════════════════════════════════
+
+Referencias:
+
+https://support.plex.tv/articles/225877387-program-guide/
+
+https://support.plex.tv/articles/115007689648-watching-live-tv/
+
+https://www.plex.tv/blog/the-beginners-guide-to-live-tv-on-plex/
+
+https://tivimate.com/
+
+Referencias visuales:
+
+https://cdn.mos.cms.futurecdn.net/XyQuknm2TdUkMZ5XjaKPxP.jpg
+
+https://www.iclarified.com/images/news/66155/320896/320896-1280.jpg
+
+La interfaz visual será la de Plex Live TV.
+
+Las funcionalidades internas estarán inspiradas en TiviMate.
+
+No depender de la instalación de TiviMate.
+
+Implementar dos vistas:
+
+- Ahora.
+- Guía TV.
+
+GUÍA TV
+
+Zona superior:
+
+- Fecha.
+- Hora.
+- Categorías.
+- Favoritos.
+- Selector de día.
+- Botón volver a ahora.
+
+Zona de información:
+
+- Imagen del programa.
+- Título.
+- Canal.
+- Sinopsis.
+- Hora de inicio.
+- Hora de finalización.
+- Duración.
+- Tiempo restante.
+- Información de episodio.
+
+Zona inferior:
+
+- Parrilla horizontal.
+- Canales en filas.
+- Logotipos en primera columna fija.
+- Números de canal.
+- Horarios superiores.
+- Intervalos de 30 minutos.
+- Bloques proporcionales a duración.
+- Línea vertical de hora actual.
+- Selección en color ámbar.
+- Fondo oscuro.
+- Separadores discretos.
+
+La información superior cambiará al mover el foco.
+
+No iniciar una conexión de vídeo cada vez que se seleccione un programa en la guía.
+
+VISTA AHORA
+
+- Favoritos.
+- Últimos canales.
+- Generalistas.
+- Cine.
+- Series.
+- Deportes.
+- Documentales.
+- Noticias.
+- Infantil.
+- Autonómicos.
+
+Utilizar imágenes horizontales cuando existan.
+
+Mostrar programa actual, canal, progreso y tiempo restante.
+
+══════════════════════════════════════
+24. FUNCIONES IPTV TIPO TIVIMATE
+══════════════════════════════════════
+
+Implementar:
+
+- Cambio rápido de canal.
+- Canal anterior.
+- Último canal visto.
+- Favoritos.
+- Reordenar canales.
+- Reordenar grupos.
+- Ocultar canales.
+- Renombrar canales.
+- Cambiar logotipos.
+- Selección numérica.
+- Fuentes alternativas.
+- Selección de calidad.
+- Actualización automática.
+- Reconexión ante cortes.
+- Información del proveedor.
+- Caducidad si está disponible.
+- Catch-up cuando esté permitido.
+- Asociación manual de EPG.
+
+Agrupar versiones del mismo canal.
+
+Ejemplo:
+
+La 1 HD.
+La 1 FHD.
+La 1 4K.
+
+Mostrar una única entrada:
+
+La 1.
+
+Elegir automáticamente la mejor calidad estable.
+
+Mantener versiones alternativas.
+
+No mezclar canales regionales diferentes.
+
+EPG
+
+Procesar XMLTV de forma incremental.
+
+Guardar inicialmente 12 horas anteriores y 48 horas posteriores.
+
+Actualizar automáticamente cuando corresponda.
+
+Respetar Europe/Madrid y los cambios de horario.
+
+Prioridad de asociación:
+
+1. Asociación manual.
+2. tvg-id exacto.
+3. Identificador normalizado.
+4. Nombre normalizado.
+5. Coincidencia aproximada fiable.
+
+Todos los canales deben poder reproducirse aunque no tengan programación disponible.
+
+══════════════════════════════════════
+25. REPRODUCTOR MULTIMEDIA
+══════════════════════════════════════
+
+Utilizar Media3 ExoPlayer para películas, series y televisión.
+
+Compartir el motor principal y adaptar los controles visuales.
+
+Compatibilidad según dispositivo:
+
+- HLS.
+- DASH.
+- MP4.
+- MKV.
+- MPEG-TS.
+- H.264.
+- H.265.
+- AV1.
+- AAC.
+- AC3.
+- EAC3.
+- HDR.
+- Dolby Vision.
+
+Priorizar decodificación por hardware.
+
+PELÍCULAS Y SERIES
+
+- Reproducir.
+- Pausar.
+- Avanzar y retroceder.
+- Progreso.
+- Duración.
+- Selección de fuente.
+- Selección de calidad.
+- Audio.
+- Subtítulos.
+- Siguiente episodio automático.
+- Continuar viendo.
+- Saltar introducción cuando existan marcadores fiables.
+
+TELEVISIÓN
+
+- Pantalla completa.
+- Barra informativa inferior.
+- Programa actual.
+- Programa siguiente.
+- Canal.
+- Hora.
+- Calidad.
+- Favoritos.
+- Lista rápida.
+- Guía rápida.
+- Cambio de canal.
+- Recuperación ante cortes.
+
+Reutilizar el reproductor activo.
+
+No mantener conexiones simultáneas innecesarias.
+
+Respetar los límites del proveedor IPTV.
+
+Resolver las conexiones HTTP mediante las capacidades nativas de Android.
+
+Priorizar HTTPS.
+
+No activar excepciones de seguridad globales.
+
+No desactivar certificados TLS.
+
+No utilizar proxies de vídeo permanentes en la nube.
+
+══════════════════════════════════════
+26. HISTORIAL Y CONTINUAR VIENDO
+══════════════════════════════════════
+
+El progreso debe pertenecer a la película o episodio, independientemente del proveedor.
+
+Ejemplo:
+
+El usuario comienza una película en Plex y la deja en el minuto 45.
+
+Posteriormente Plex está desconectado.
+
+La película sigue disponible en IPTV.
+
+Al pulsar continuar, debe intentar reproducirla desde IPTV en el minuto 45 si la edición coincide.
+
+Guardar progreso:
+
+- Periódicamente.
+- Al pausar.
+- Al salir.
+- Al cambiar de contenido.
+- Al enviar la aplicación a segundo plano.
+
+Mantener un único estado visto o pendiente.
+
+Evitar duplicar el historial por proveedor.
+
+En series:
+
+- Identificar el siguiente episodio.
+- Buscarlo en los tres servicios.
+- Aplicar nuevamente la prioridad de reproducción.
+- Comenzar automáticamente cuando esté activada esta opción.
+
+Aprovechar la sincronización de Plex cuando sea posible.
+
+No modificar el historial de servicios externos sin una correspondencia fiable.
+
+══════════════════════════════════════
+27. BUSCADOR UNIVERSAL
+══════════════════════════════════════
+
+El buscador consultará:
+
+- Catálogo local unificado.
+- Plex.
+- Películas IPTV.
+- Series IPTV.
+- Complementos compatibles de Stremio.
+- Canales.
+- Programación EPG.
+
+Características:
+
+- Resultados locales inmediatos.
+- Búsqueda sin tildes.
+- Tolerancia a errores.
+- Títulos originales.
+- Títulos traducidos.
+- Títulos alternativos.
+- Numeración romana.
+- Numeración arábiga.
+- Búsqueda progresiva.
+- Cancelación de consultas anteriores.
+
+Mostrar una única ficha por contenido identificado.
+
+Permitir filtros:
+
+- Todo.
+- Películas.
+- Series.
+- Televisión.
+- Plex.
+- IPTV.
+- Stremio.
+- 4K.
+- 1080p.
+- Disponibles para reproducir.
+
+No bloquear los resultados locales mientras se espera una respuesta remota.
+
+══════════════════════════════════════
+28. ANDROID TV Y ANDROID MÓVIL
+══════════════════════════════════════
+
+ANDROID TV
+
+- Navegación completa mediante mando.
+- Flechas.
+- Aceptar.
+- Volver.
+- Pulsación larga.
+- Restauración del foco.
+- Desplazamiento automático.
+- Compatibilidad Leanback.
+- Interfaz horizontal.
+- Textos legibles desde el sofá.
+
+Al volver de una película, recuperar exactamente la posición anterior del carrusel.
+
+ANDROID MÓVIL
+
+Utilizar Nuvio Mobile como referencia.
+
+Navegación inferior:
+
+- Inicio.
+- Buscar.
+- TV.
+- Mi lista.
+- Ajustes.
+
+Implementar:
+
+- Interfaz táctil.
+- Carruseles horizontales.
+- Fichas adaptadas.
+- Pantalla completa.
+- Rotación de vídeo.
+- Picture in Picture cuando sea compatible.
+- Guía EPG táctil.
+- Favoritos.
+- Cambio de canal.
+
+No limitarse a reducir la interfaz de televisión.
+
+══════════════════════════════════════
+29. AJUSTES
+══════════════════════════════════════
+
+GENERAL
+
+- Pantalla inicial.
+- Personalización del inicio.
+- Modo de rendimiento.
+
+PLEX
+
+- Conectar.
+- Seleccionar servidores.
+- Seleccionar bibliotecas.
+- Probar conexión.
+
+STREMIO
+
+- Gestionar complementos.
+- Comprobar funcionamiento.
+
+IPTV
+
+- Gestionar proveedores.
+- Seleccionar categorías.
+- Películas.
+- Series.
+- Televisión.
+- EPG.
+- Favoritos.
+- Actualizar.
+
+CATÁLOGO
+
+- Actualizar ahora.
+- Última actualización.
+- Estado de proveedores.
+- Corregir identificaciones.
+- Revisar posibles duplicados.
+- Reconstruir índice sin perder historial.
+
+REPRODUCCIÓN
+
+- Prioridad Plex, IPTV y Stremio.
+- Calidad automática.
+- Castellano de España.
+- Subtítulos desactivados.
+- Siguiente episodio automático.
+
+SISTEMA
+
+- Almacenamiento.
+- Caché.
+- Diagnóstico.
+- Licencias.
+- Versión.
+
+══════════════════════════════════════
+30. RENDIMIENTO Y SEGURIDAD
+══════════════════════════════════════
+
+Priorizar el almacenamiento local.
+
+Aplicar:
+
+- Room.
+- Índices de búsqueda.
+- Caché limitada.
+- LazyRow.
+- LazyColumn.
+- Carga progresiva.
+- Virtualización.
+- Imágenes redimensionadas.
+- Procesamiento por lotes.
+- Cancelación de solicitudes.
+- Concurrencia limitada.
+- Actualizaciones diferenciales.
+- Liberación de recursos.
+- Reducción de recomposiciones.
+- R8 en producción.
+
+No utilizar inteligencia artificial de pago para identificar contenidos.
+
+No necesitar Gemini durante el uso normal.
+
+No descargar todas las carátulas simultáneamente.
+
+No comparar cada película contra todas las demás.
+
+No consultar todos los episodios de todas las series al abrir la aplicación.
+
+No guardar credenciales en texto plano.
+
+Proteger tokens mediante almacenamiento seguro respaldado por Android Keystore.
+
+No registrar URLs privadas, contraseñas ni tokens.
+
+No exigir una cuenta propia.
+
+No depender de Firebase o Supabase para el funcionamiento básico.
+
+OBJETIVOS ORIENTATIVOS
+
+- Inicio en caliente inferior a 2 segundos.
+- Inicio en frío inferior a 4 segundos.
+- Respuesta visual inferior a 100 ms.
+- Cambio de canal inferior a 2 segundos cuando sea posible.
+- Soportar pruebas con 50.000 películas.
+- Soportar pruebas con 10.000 series.
+- Soportar pruebas con 10.000 canales.
+- Funcionamiento estable con 2 GB de RAM.
+
+Realizar mediciones.
+
+No afirmar que se cumplen los objetivos sin resultados reales.
+
+══════════════════════════════════════
+31. FUNCIONES EXCLUIDAS
+══════════════════════════════════════
+
+No desarrollar:
+
+- Versión web.
+- Windows.
+- iOS.
+- macOS.
+- Linux.
+- Jellyfin.
+- Kodi.
+- Catálogo propio independiente.
+- Inteligencia artificial de pago.
+- Multivista.
+- Grabaciones.
+- Descargas offline.
+- Motor torrent.
+- Servicios Debrid.
+- Servidor propio de vídeo.
+- Proxy permanente de vídeo.
+- Transcodificación propia.
+- Funciones sociales.
+- Panel administrativo.
+- Perfiles complejos.
+
+Mantener el proyecto ligero.
+
+══════════════════════════════════════
+32. PRUEBAS FUNCIONALES OBLIGATORIAS
+══════════════════════════════════════
+
+Crear pruebas específicas para los siguientes casos:
+
+CASO 1
+
+La misma película aparece en Plex, IPTV y Stremio.
+
+Resultado esperado:
+Una ficha y tres proveedores.
+
+CASO 2
+
+Plex ofrece 1080p e IPTV ofrece 4K.
+
+Resultado esperado:
+Reproducir Plex.
+
+CASO 3
+
+Plex está desconectado.
+
+Resultado esperado:
+Reproducir IPTV.
+
+CASO 4
+
+Plex e IPTV no funcionan.
+
+Resultado esperado:
+Reproducir Stremio si existe una fuente válida.
+
+CASO 5
+
+Plex tiene audio inglés.
+IPTV tiene castellano.
+
+Resultado esperado:
+Seleccionar IPTV.
+
+CASO 6
+
+La película IPTV tiene un nombre diferente y carece de TMDB ID.
+
+Resultado esperado:
+Intentar identificarla mediante títulos, año, duración, carátula y metadatos.
+
+CASO 7
+
+Dos películas diferentes comparten título.
+
+Resultado esperado:
+Mantenerlas separadas.
+
+CASO 8
+
+Una serie tiene episodios distribuidos entre tres proveedores.
+
+Resultado esperado:
+Una única serie con todos sus episodios correctamente relacionados.
+
+CASO 9
+
+Una película se comienza en Plex y se continúa en IPTV.
+
+Resultado esperado:
+Recuperar el progreso si la edición coincide.
+
+CASO 10
+
+Se añade una película al proveedor IPTV.
+
+Resultado esperado:
+Detectarla en la siguiente actualización al entrar.
+
+CASO 11
+
+Un proveedor deja de responder temporalmente.
+
+Resultado esperado:
+Conservar el catálogo y marcar el proveedor como inaccesible.
+
+CASO 12
+
+Una película aparece en Stremio sin fuentes.
+
+Resultado esperado:
+No mostrarla como reproducible desde Stremio.
+
+CASO 13
+
+Hay una asociación manual corregida por el usuario.
+
+Resultado esperado:
+Mantenerla después de actualizar.
+
+CASO 14
+
+La aplicación contiene miles de películas y series.
+
+Resultado esperado:
+Abrir inmediatamente desde la base local y actualizar en segundo plano.
+
+CASO 15
+
+Cambiar rápidamente de canal.
+
+Resultado esperado:
+No acumular conexiones ni reproductores.
+
+CASO 16
+
+Ejecutar la aplicación con mando y pantalla táctil.
+
+Resultado esperado:
+Todos los controles accesibles y navegación correcta.
+
+CASO 17
+
+Comparar visualmente la aplicación con Nuvio y Plex Live TV.
+
+Resultado esperado:
+Corregir diferencias de distribución, navegación, tamaño, márgenes y comportamiento.
+
+Utilizar datos sintéticos únicamente en pruebas.
+
+No incluir información ficticia en la aplicación final.
+
+══════════════════════════════════════
+33. ORDEN DE EJECUCIÓN
+══════════════════════════════════════
+
+FASE 1
+Auditoría del proyecto y revisión del código de Nuvio.
+
+FASE 2
+Arquitectura Android nativa y almacenamiento local.
+
+FASE 3
+Integración Plex, IPTV y Stremio.
+
+FASE 4
+Catálogo universal y modelo de datos.
+
+FASE 5
+Motor inteligente de reconocimiento y eliminación de duplicados.
+
+FASE 6
+Actualización automática e incremental.
+
+FASE 7
+Motor de selección automática de proveedores.
+
+FASE 8
+Reproductor Media3 ExoPlayer.
+
+FASE 9
+Interfaz de películas y series Nuvio.
+
+FASE 10
+Televisión IPTV con diseño Plex Live TV.
+
+FASE 11
+Adaptación móvil y Android TV.
+
+FASE 12
+Pruebas, optimización, seguridad y generación de APK.
+
+No te limites a enumerar las fases.
+
+Ejecuta cada una directamente.
+
+══════════════════════════════════════
+34. CONTINUIDAD DEL PROYECTO
+══════════════════════════════════════
+
+Crea y mantén actualizado:
+
+PROJECT_STATUS.md
+
+Registrar:
+
+- Arquitectura actual.
+- Referencias consultadas.
+- Funcionalidades implementadas.
+- Funcionalidades verificadas.
+- Errores encontrados.
+- Correcciones realizadas.
+- Pruebas ejecutadas.
+- Resultados.
+- Limitaciones.
+- Próximo punto de continuación.
+
+Utiliza estados:
+
+COMPLETADO Y VERIFICADO.
+IMPLEMENTADO SIN PROBAR.
+EN PROCESO.
+PENDIENTE.
+BLOQUEADO.
+
+No marques como verificada una función únicamente porque hayas generado su código.
+
+No incluyas credenciales en este documento.
+
+══════════════════════════════════════
+35. INSTRUCCIÓN FINAL
+══════════════════════════════════════
+
+Empieza ahora a trabajar directamente en el proyecto existente.
+
+No quiero recomendaciones generales ni ejemplos aislados.
+
+Quiero que implementes los cambios.
+
+La prioridad absoluta será conseguir esta experiencia:
+
+1. El usuario abre la aplicación.
+2. El catálogo aparece inmediatamente.
+3. Los proveedores se actualizan automáticamente.
+4. El usuario encuentra una película o serie.
+5. Aparece una única ficha.
+6. Se muestran los servidores donde está disponible.
+7. Se recomienda automáticamente la mejor fuente.
+8. El usuario pulsa reproducir.
+9. Se selecciona Plex, después IPTV y finalmente Stremio.
+10. Dentro del proveedor elegido se selecciona la mejor calidad compatible en castellano.
+11. Si una fuente falla, se utiliza otra.
+12. El progreso se conserva independientemente del proveedor.
+
+Todo debe funcionar de la forma más automática, rápida y transparente posible.
+
+Tienes libertad para introducir mejoras técnicas necesarias que respeten este alcance.
+
+No agregues funcionalidades adicionales que hagan la aplicación más pesada.
+
+No solicites decisiones técnicas rutinarias.
+
+Continúa hasta completar todas las fases que permitan tus herramientas.
+
+Si alcanzas un límite de ejecución, guarda el estado y el siguiente paso exacto.
+
+No afirmes haber realizado pruebas, consultado código o generado un APK si no lo has hecho realmente.

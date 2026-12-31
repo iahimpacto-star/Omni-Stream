@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+        Strict HTTPS enforcement for authentication, metadata, and public addon APIs.
+        Credentials are never sent in cleartext to these domains.
+    -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">plex.tv</domain>
+        <domain includeSubdomains="true">api.themoviedb.org</domain>
+        <domain includeSubdomains="true">api.strem.io</domain>
+        <domain includeSubdomains="true">v3-cinemeta.strem.io</domain>
+        <domain includeSubdomains="true">supabase.co</domain>
+    </domain-config>
+
+    <!--
+        User-configured IPTV providers and local LAN Plex servers (RFC1918) frequently
+        serve HLS/MPEG-TS media streams over HTTP. Stored tokens/passwords remain
+        encrypted locally via Android Keystore (EncryptedSharedPreferences).
+    -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

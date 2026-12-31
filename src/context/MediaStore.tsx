@@ -11,6 +11,7 @@ import {
   clearTmdbCache,
   invalidateLegacyEnglishCatalogCache,
   loadCatalogFromDb,
+  saveCatalogSliceToDb,
   saveCatalogToDb,
 } from '../services/catalogDb';
 import {
@@ -21,12 +22,28 @@ import {
 import { cleanTmdbKey, DEFAULT_LANGUAGE, DEFAULT_REGION } from '../services/tmdbService';
 import {
   buildLocalMediaIndex,
-  fuseMediaItemsFast,
   matchLocalItemsForTarget,
   matchLocalSourcesForItem,
   mergeEpisodesAcrossSources,
   normalizeImdbId,
 } from '../services/availabilityMatcher';
+import {
+  catalogSyncManager,
+  computeIncrementalChannelDiff,
+  computeIncrementalMediaDiff,
+  filterEpgWindowSpain,
+} from '../services/catalogSyncManager';
+import {
+  groupLiveChannelVersions,
+  isAdultIptvCategory,
+  unifyCatalogWithMatchingEngine,
+} from '../services/mediaMatchingEngine';
+import {
+  decidePlayback,
+  rankSourcesStrictHierarchy,
+  STRICT_PROVIDER_ORDER,
+  type PlaybackDecision,
+} from '../services/playbackDecisionEngine';
 import {
   buildCredentialFreeBackup,
   mergeContinueWatchingProgress,
@@ -37,33 +54,31 @@ import type { StremioLibraryMergePayload } from '../services/stremioAuthService'
 import type {
   AppSettings,
   CatalogDbPayload,
+  CatalogSyncProviderState,
   ChannelCustomization,
   EpgProgram,
   GroupCustomization,
   LightweightPrefsState,
   LiveChannel,
+  ManualMatchOverride,
   MediaItem,
   PersistedState,
   PlexAccountState,
   SourceConfig,
   StreamSource,
   StremioAccountState,
+  TvReminder,
   UserProfile,
   WatchProgress,
 } from '../types/media';
 import {
   type ContentGroupInfo,
-  filterActiveEpgWindow,
   getMediaItemIptvGroup,
   resolveLiveChannels,
   summarizeMediaIptvGroups,
   type ResolvedChannel,
   validateBackupPayload,
 } from '../utils/mediaParsers';
-import {
-  DEFAULT_SOURCE_PRIORITY,
-  rankSourcesQualityFirst,
-} from '../utils/qualityRanker';
 
 const PREFS_STORAGE_KEY = 'omnistream_prefs_v3';
 const LEGACY_V2_STORAGE_KEY = 'omnistream_prefs_v2';
@@ -93,23 +108,63 @@ const REMOVED_LEGACY_DEMO_MEDIA_IDS = new Set([
   'ser-ginebra',
 ]);
 
+export const DEFAULT_HOME_ROW_ORDER: string[] = [
+  'continue_watching',
+  'up_next',
+  'recent_channels',
+  'favorite_channels',
+  'recent_movies',
+  'recent_series',
+  'plex_new',
+  'iptv_new',
+  'popular_movies',
+  'popular_series',
+  'documentaries',
+  'top_rated',
+  'collections',
+  'because_you_watched',
+  'mylist',
+];
+
 const DEFAULT_SETTINGS: AppSettings = {
   appName: 'OmniStream',
   corsProxyUrl: '',
   tmdbApiKey: '',
   region: 'ES',
   language: 'es-ES',
-  showDemoCatalog: true,
+  showDemoCatalog: false,
   hideEmptyGroups: false,
-  hideDuplicateChannels: false,
+  hideDuplicateChannels: true,
+  groupChannelVersions: true,
+  hideAdultIptv: true,
+  subtitlesEnabledByDefault: false,
+  castilianIptvCategories: [],
+  homeRowOrder: [...DEFAULT_HOME_ROW_ORDER],
+  hiddenHomeRows: [],
   channelSortMode: 'default',
   groupSortMode: 'default',
-  sourcePriority: [...DEFAULT_SOURCE_PRIORITY],
+  sourcePriority: [...STRICT_PROVIDER_ORDER],
   preferredStreamFormat: 'auto',
   defaultEpgOffsetHours: 0,
   autoPlayNextEpisode: true,
   autoSkipIntro: false,
   hideWatchedInHome: false,
+  startScreen: 'home',
+  lastActiveTab: 'home',
+  onlyAvailableContent: false,
+  bufferProfile: 'auto',
+  performanceMode: 'auto',
+  mobileDataSaver: false,
+  seekStepSeconds: 15,
+  upNextCountdownSeconds: 10,
+  completionThresholdPct: 90,
+  hideEpisodeSpoilers: false,
+  subtitleStyle: {
+    size: 'md',
+    color: 'white',
+    background: 'semi',
+    offsetSec: 0,
+  },
 };
 
 function sanitizeLegacyProfile(profile: UserProfile): UserProfile {
@@ -228,7 +283,7 @@ function loadInitialPrefs(): { prefs: LightweightPrefsState; legacyCatalog?: Cat
             settings: {
               ...DEFAULT_SETTINGS,
               ...parsed.settings,
-              sourcePriority: [...DEFAULT_SOURCE_PRIORITY],
+              sourcePriority: [...STRICT_PROVIDER_ORDER],
             },
           },
         };
@@ -253,7 +308,7 @@ function loadInitialPrefs(): { prefs: LightweightPrefsState; legacyCatalog?: Cat
             settings: {
               ...DEFAULT_SETTINGS,
               ...legacy.settings,
-              sourcePriority: [...DEFAULT_SOURCE_PRIORITY],
+              sourcePriority: [...STRICT_PROVIDER_ORDER],
             },
           },
           legacyCatalog:
@@ -288,6 +343,8 @@ interface MediaStoreValue {
   topRatedMedia: MediaItem[];
   upcomingMedia: MediaItem[];
   liveChannels: ResolvedChannel[];
+  recentlyWatchedChannels: ResolvedChannel[];
+  favoriteChannels: ResolvedChannel[];
   allChannelsIncludingHidden: ResolvedChannel[];
   allGroups: Array<{ key: string; name: string; hidden: boolean; count: number }>;
   allMovieGroups: ContentGroupInfo[];
@@ -295,14 +352,32 @@ interface MediaStoreValue {
   epgPrograms: EpgProgram[];
   epgByChannel: Map<string, EpgProgram[]>;
   previousChannel: ResolvedChannel | undefined;
-  /** Ranks sources strictly by highest quality first, breaking exact ties via user sourcePriority */
-  getSmartOrderedSources: (sources: StreamSource[]) => StreamSource[];
-  /** Cross-matches any real catalog/search title against user's local Plex/IPTV/Catalog libraries */
+  /** Non-blocking incremental background sync state */
+  isBackgroundSyncing: boolean;
+  lastCatalogSyncAt?: number;
+  providerSyncState: Record<string, CatalogSyncProviderState>;
+  triggerIncrementalSync: (force?: boolean) => Promise<void>;
+  /** Ranks sources by strict hierarchy: Confirmed Castilian -> 1. Plex -> 2. IPTV -> 3. Stremio -> Resolution */
+  getSmartOrderedSources: (sources: StreamSource[], itemHint?: { title?: string; iptvGroup?: string }) => StreamSource[];
+  /** Full playback decision with recommendation, failover chain, and exact Plex/IPTV/Stremio statuses */
+  decidePlaybackForMedia: (item: MediaItem, sources?: StreamSource[], stremioVerified?: boolean) => PlaybackDecision;
+  /** Unified cross-provider progress lookup (matches by mediaId, imdbId, or tmdbId) */
+  getUnifiedProgress: (item: Pick<MediaItem, 'id' | 'imdbId' | 'tmdbId'>) => WatchProgress | undefined;
+  /** Persistent Level 7 manual identification overrides */
+  addManualMatchOverride: (override: Omit<ManualMatchOverride, 'id' | 'createdAt'>) => void;
+  removeManualMatchOverride: (overrideId: string) => void;
+  setManualEpgBinding: (channelId: string, epgChannelId: string | null) => void;
+  toggleCastilianIptvCategory: (categoryName: string) => void;
+  rebuildUnifiedIndex: () => void;
+  /** Cross-matches any real catalog/search title against user's local Plex/IPTV/Stremio libraries */
   matchItemSources: (item: MediaItem) => StreamSource[];
   /** Saves an opened/searched real catalog item into session memory so Watchlist & History resolve it */
   registerCatalogItem: (item: MediaItem) => void;
   // Profile & Settings actions
   updateSettings: (patch: Partial<AppSettings>) => void;
+  updateHomeRowOrder: (order: string[]) => void;
+  toggleHomeRowHidden: (rowId: string) => void;
+  restoreDefaultHomeLayout: () => void;
   switchProfile: (profileId: string) => void;
   addProfile: (name: string, isKids: boolean) => void;
   // Library interactions
@@ -311,8 +386,15 @@ interface MediaStoreValue {
   toggleWatchedEpisode: (mediaId: string, episodeId: string, allSeriesEpisodeIds?: string[]) => void;
   markItemWatched: (mediaId: string, episodeId?: string, allSeriesEpisodeIds?: string[]) => void;
   markSeasonWatched: (mediaId: string, seasonEpisodeIds: string[], allSeriesEpisodeIds?: string[]) => void;
+  markSeriesWatched: (mediaId: string, allSeriesEpisodeIds: string[], watched: boolean) => void;
   saveProgress: (progress: WatchProgress, allSeriesEpisodeIds?: string[]) => void;
   clearProgress: (mediaId: string) => void;
+  // TV Reminders, Preferred Channel Version & Search History
+  addTvReminder: (reminder: Omit<TvReminder, 'id' | 'createdAt'>) => void;
+  removeTvReminder: (reminderId: string) => void;
+  setPreferredChannelVersion: (channelId: string, versionChannelId: string) => void;
+  addSearchHistory: (term: string) => void;
+  clearSearchHistory: () => void;
   createCollection: (name: string) => string;
   deleteCollection: (collectionId: string) => void;
   toggleMediaInCollection: (collectionId: string, mediaId: string) => void;
@@ -487,7 +569,15 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
   }, [effectiveTmdbKey, prefs.settings.region, prefs.settings.language, refreshDiscoverCatalog]);
 
-  // Refresh active 12h EPG window every 5 minutes
+  // Non-blocking background sync state
+  const [isBackgroundSyncing, setIsBackgroundSyncing] = useState(false);
+  const [lastCatalogSyncAt, setLastCatalogSyncAt] = useState<number | undefined>(undefined);
+  const [providerSyncState, setProviderSyncState] = useState<Record<string, CatalogSyncProviderState>>(
+    () => initialLoadRef.current.prefs.providerSyncState || {}
+  );
+  const [indexRebuildNonce, setIndexRebuildNonce] = useState(0);
+
+  // Refresh active EPG window every 5 minutes
   useEffect(() => {
     const timer = window.setInterval(() => setEpgClockTick(Date.now()), 300_000);
     return () => window.clearInterval(timer);
@@ -502,10 +592,38 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
   }, [prefs]);
 
-  // Persist heavy imported catalogs (M3U, VOD, EPG) asynchronously to IndexedDB
+  // Persist heavy imported catalogs (M3U, VOD, EPG) asynchronously to IndexedDB:
+  // Only write the slices whose reference actually changed, and defer slightly so UI transitions paint at 60fps first!
+  const lastSavedCatalogRef = useRef<CatalogDbPayload | null>(null);
   useEffect(() => {
     if (!catalogReady) return;
-    void saveCatalogToDb(catalog);
+    const prev = lastSavedCatalogRef.current;
+    // On first hydration from IndexedDB, record references without re-writing everything right back
+    if (!prev) {
+      lastSavedCatalogRef.current = catalog;
+      return;
+    }
+    const mediaChanged = prev.customMedia !== catalog.customMedia;
+    const channelsChanged = prev.customChannels !== catalog.customChannels;
+    const epgChanged = prev.customEpg !== catalog.customEpg;
+    if (!mediaChanged && !channelsChanged && !epgChanged) return;
+
+    const timer = window.setTimeout(() => {
+      lastSavedCatalogRef.current = catalog;
+      void (async () => {
+        if (channelsChanged) {
+          await saveCatalogSliceToDb('customChannels', catalog.customChannels);
+        }
+        if (mediaChanged) {
+          await saveCatalogSliceToDb('customMedia', catalog.customMedia);
+        }
+        if (epgChanged) {
+          await saveCatalogSliceToDb('customEpg', catalog.customEpg);
+        }
+      })();
+    }, 450);
+
+    return () => window.clearTimeout(timer);
   }, [catalog, catalogReady]);
 
   // Sync browser document title with customizable app name
@@ -538,10 +656,61 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     [prefs.sources]
   );
 
+  const offlineSourceIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const [id, st] of Object.entries(providerSyncState)) {
+      if (st.status === 'offline' || st.status === 'error') set.add(id);
+    }
+    for (const s of prefs.sources) {
+      if (s.plexOnline === false) set.add(s.id);
+    }
+    return set;
+  }, [providerSyncState, prefs.sources]);
+
+  const decisionContextBase = useMemo(
+    () => ({
+      castilianIptvCategories: prefs.settings.castilianIptvCategories || [],
+      offlineSourceIds,
+      providerOrder: STRICT_PROVIDER_ORDER,
+    }),
+    [prefs.settings.castilianIptvCategories, offlineSourceIds]
+  );
+
   const getSmartOrderedSources = useCallback(
-    (sources: StreamSource[]) =>
-      rankSourcesQualityFirst(sources, prefs.settings.sourcePriority),
-    [prefs.settings.sourcePriority]
+    (sources: StreamSource[], itemHint?: { title?: string; iptvGroup?: string }) =>
+      rankSourcesStrictHierarchy(sources, {
+        ...decisionContextBase,
+        itemTitle: itemHint?.title,
+        iptvGroup: itemHint?.iptvGroup,
+      }),
+    [decisionContextBase]
+  );
+
+  const decidePlaybackForMedia = useCallback(
+    (item: MediaItem, sources?: StreamSource[], stremioVerified = true): PlaybackDecision =>
+      decidePlayback(sources ?? item.sources, {
+        ...decisionContextBase,
+        itemTitle: item.title,
+        iptvGroup: item.iptvGroup,
+        stremioVerified,
+      }),
+    [decisionContextBase]
+  );
+
+  const getUnifiedProgress = useCallback(
+    (item: Pick<MediaItem, 'id' | 'imdbId' | 'tmdbId'>): WatchProgress | undefined => {
+      if (activeProfile.progress[item.id]) return activeProfile.progress[item.id];
+      const imdb = normalizeImdbId(item.imdbId || item.id);
+      if (imdb && activeProfile.progress[imdb]) return activeProfile.progress[imdb];
+      const tmdbKey = item.tmdbId && item.tmdbId > 0 ? `tmdb:${item.tmdbId}` : null;
+      if (tmdbKey && activeProfile.progress[tmdbKey]) return activeProfile.progress[tmdbKey];
+      for (const prog of Object.values(activeProfile.progress)) {
+        if (imdb && prog.canonicalKey === imdb) return prog;
+        if (tmdbKey && prog.canonicalKey === tmdbKey) return prog;
+      }
+      return undefined;
+    },
+    [activeProfile.progress]
   );
 
   const hiddenMovieGroupSet = useMemo(
@@ -556,10 +725,14 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   // Enabled user-imported media BEFORE movie/series group visibility filters (so Settings always sees all groups)
   const enabledUserCustomMediaRaw = useMemo(() => {
+    const hideAdult = prefs.settings.hideAdultIptv !== false;
     const enabledItems: MediaItem[] = [];
     for (const item of catalog.customMedia) {
+      if (hideAdult && isAdultIptvCategory(item.iptvGroup, item.title)) continue;
       const activeSources = item.sources.filter(
-        (s) => enabledSourceIds.has(s.sourceId) || s.sourceId === 'direct-manual'
+        (s) =>
+          (s.sourceType === 'plex' || s.sourceType === 'iptv' || s.sourceType === 'stremio') &&
+          enabledSourceIds.has(s.sourceId)
       );
       if (activeSources.length === 0) continue;
       enabledItems.push(
@@ -567,7 +740,7 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       );
     }
     return enabledItems;
-  }, [catalog.customMedia, enabledSourceIds]);
+  }, [catalog.customMedia, enabledSourceIds, prefs.settings.hideAdultIptv]);
 
   const allMovieGroups = useMemo(
     () => summarizeMediaIptvGroups(enabledUserCustomMediaRaw, 'movie', hiddenMovieGroupSet),
@@ -579,13 +752,16 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     [enabledUserCustomMediaRaw, hiddenSeriesGroupSet]
   );
 
-  // Active user-imported media (Plex, IPTV VOD, Catálogo Propio, etc.) with Settings group filters applied
-  const activeUserCustomMedia = useMemo(() => {
+  // Active user-imported media (Plex, IPTV VOD, Stremio) unified with the 7-level MediaMatchingEngine
+  // + persistent manual overrides, then indexed in one O(N) pass.
+  const { activeUserCustomMedia, localMediaIndex } = useMemo(() => {
+    void indexRebuildNonce;
     const filtered: MediaItem[] = [];
     const hasMovieGroupFilter = hiddenMovieGroupSet.size > 0;
     const hasSeriesGroupFilter = hiddenSeriesGroupSet.size > 0;
 
-    for (const item of enabledUserCustomMediaRaw) {
+    for (let i = 0; i < enabledUserCustomMediaRaw.length; i++) {
+      const item = enabledUserCustomMediaRaw[i];
       if (item.kind === 'movie' && hasMovieGroupFilter) {
         const grp = getMediaItemIptvGroup(item);
         if (grp && hiddenMovieGroupSet.has(grp)) continue;
@@ -593,24 +769,35 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         const grp = getMediaItemIptvGroup(item);
         if (grp && hiddenSeriesGroupSet.has(grp)) continue;
       }
-
       filtered.push(item);
     }
-    // Always unify across Plex, IPTV VOD, Stremio and duplicate provider copies in O(N) time
-    // (handles 30,000+ VOD items in <15ms so Plex and IPTV NEVER show up as split duplicate cards).
-    return fuseMediaItemsFast(filtered, prefs.settings.sourcePriority);
-  }, [enabledUserCustomMediaRaw, hiddenMovieGroupSet, hiddenSeriesGroupSet, prefs.settings.sourcePriority]);
 
-  // Fast O(1) cross-matching index for all user local sources
-  const localMediaIndex = useMemo(
-    () => buildLocalMediaIndex(activeUserCustomMedia),
-    [activeUserCustomMedia]
-  );
+    const unified = unifyCatalogWithMatchingEngine(filtered, {
+      manualOverrides: prefs.manualMatchOverrides || [],
+      decisionContext: decisionContextBase,
+      enableFuzzy: filtered.length <= 15000,
+    });
+    const index = buildLocalMediaIndex(unified);
+    return { activeUserCustomMedia: unified, localMediaIndex: index };
+  }, [
+    enabledUserCustomMediaRaw,
+    hiddenMovieGroupSet,
+    hiddenSeriesGroupSet,
+    prefs.manualMatchOverrides,
+    decisionContextBase,
+    indexRebuildNonce,
+  ]);
 
   const matchItemSources = useCallback(
-    (item: MediaItem) =>
-      matchLocalSourcesForItem(item, localMediaIndex, prefs.settings.sourcePriority),
-    [localMediaIndex, prefs.settings.sourcePriority]
+    (item: MediaItem) => {
+      const matched = matchLocalSourcesForItem(item, localMediaIndex, STRICT_PROVIDER_ORDER as unknown as SourceConfig['type'][]);
+      return rankSourcesStrictHierarchy(matched, {
+        ...decisionContextBase,
+        itemTitle: item.title,
+        iptvGroup: item.iptvGroup,
+      });
+    },
+    [localMediaIndex, decisionContextBase]
   );
 
   const attachLocalAvailability = useCallback(
@@ -760,12 +947,24 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   }, []);
 
   const rawActiveChannels = useMemo(() => {
+    const hideAdult = prefs.settings.hideAdultIptv !== false;
     const demo = prefs.settings.showDemoCatalog
       ? DEMO_CHANNELS.filter((c) => activeGuideSourceIds.has(c.sourceId))
       : [];
-    const custom = catalog.customChannels.filter((c) => activeGuideSourceIds.has(c.sourceId));
-    return [...demo, ...custom];
-  }, [prefs.settings.showDemoCatalog, catalog.customChannels, activeGuideSourceIds]);
+    const custom = catalog.customChannels.filter(
+      (c) => activeGuideSourceIds.has(c.sourceId) && (!hideAdult || (!c.isAdult && !isAdultIptvCategory(c.group, c.name)))
+    );
+    const combined = [...demo, ...custom];
+    return prefs.settings.groupChannelVersions !== false
+      ? groupLiveChannelVersions(combined)
+      : combined;
+  }, [
+    prefs.settings.showDemoCatalog,
+    prefs.settings.hideAdultIptv,
+    prefs.settings.groupChannelVersions,
+    catalog.customChannels,
+    activeGuideSourceIds,
+  ]);
 
   const allChannelsIncludingHidden = useMemo(
     () =>
@@ -788,27 +987,21 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     ]
   );
 
-  const liveChannels = useMemo(
-    () =>
-      resolveLiveChannels(rawActiveChannels, {
-        channelOrder: prefs.channelOrder,
-        channelCustomizations: prefs.channelCustomizations,
-        groupCustomizations: prefs.groupCustomizations,
-        sortMode: prefs.settings.channelSortMode,
-        hideDuplicates: prefs.settings.hideDuplicateChannels,
-        includeHidden: false,
-        isKidsProfile: activeProfile.isKids,
-      }),
-    [
-      rawActiveChannels,
-      prefs.channelOrder,
-      prefs.channelCustomizations,
-      prefs.groupCustomizations,
-      prefs.settings.channelSortMode,
-      prefs.settings.hideDuplicateChannels,
-      activeProfile.isKids,
-    ]
-  );
+  // Derive visible liveChannels directly from already-mapped & sorted allChannelsIncludingHidden
+  const liveChannels = useMemo(() => {
+    const visible = allChannelsIncludingHidden.filter((ch) => !ch.isHidden);
+    if (!prefs.settings.hideDuplicateChannels) return visible;
+    const seen = new Set<string>();
+    const deduped: ResolvedChannel[] = [];
+    for (let i = 0; i < visible.length; i++) {
+      const ch = visible[i];
+      const key = ch.effectiveName.toLowerCase().trim();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      deduped.push(ch);
+    }
+    return deduped;
+  }, [allChannelsIncludingHidden, prefs.settings.hideDuplicateChannels]);
 
   const previousChannel = useMemo(() => {
     if (!prefs.previousChannelId) return undefined;
@@ -858,33 +1051,66 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     prefs.settings.groupSortMode,
   ]);
 
-  // Limit active in-memory EPG strictly to visible channels & next 12 hours
+  // Keep in-memory EPG strictly within -12h to +48h window (Europe/Madrid) + manual EPG bindings
   const epgPrograms = useMemo(() => {
     const visibleKeys = new Set<string>();
+    const manualBindings = prefs.epgManualBindings || {};
     for (const ch of liveChannels) {
       visibleKeys.add(ch.id);
       if (ch.epgId) visibleKeys.add(ch.epgId);
+      const bound = manualBindings[ch.id] || prefs.channelCustomizations[ch.id]?.customEpgId;
+      if (bound) visibleKeys.add(bound);
     }
     const base = prefs.settings.showDemoCatalog ? demoEpg : [];
     const combined = [...base, ...catalog.customEpg];
-    return filterActiveEpgWindow(combined, visibleKeys, epgClockTick, 12);
-  }, [prefs.settings.showDemoCatalog, demoEpg, catalog.customEpg, liveChannels, epgClockTick]);
+    return filterEpgWindowSpain(combined, visibleKeys, epgClockTick, 12, 48);
+  }, [
+    prefs.settings.showDemoCatalog,
+    prefs.epgManualBindings,
+    prefs.channelCustomizations,
+    demoEpg,
+    catalog.customEpg,
+    liveChannels,
+    epgClockTick,
+  ]);
 
   const epgByChannel = useMemo(() => {
     const map = new Map<string, EpgProgram[]>();
     for (const p of epgPrograms) {
       const list = map.get(p.channelId);
-      if (list) {
-        list.push(p);
-      } else {
-        map.set(p.channelId, [p]);
-      }
+      if (list) list.push(p);
+      else map.set(p.channelId, [p]);
     }
     for (const list of map.values()) {
       list.sort((a, b) => a.startTime - b.startTime);
     }
+    // Expose manual EPG bindings directly under channel.id as well
+    const manualBindings = prefs.epgManualBindings || {};
+    for (const [channelId, boundEpgId] of Object.entries(manualBindings)) {
+      const boundList = map.get(boundEpgId);
+      if (boundList && !map.has(channelId)) {
+        map.set(channelId, boundList);
+      }
+    }
     return map;
-  }, [epgPrograms]);
+  }, [epgPrograms, prefs.epgManualBindings]);
+
+  const recentlyWatchedChannels = useMemo(() => {
+    const withTimestamps = liveChannels
+      .map((ch) => ({ ch, ts: prefs.channelCustomizations[ch.id]?.lastWatchedAt || 0 }))
+      .filter((x) => x.ts > 0)
+      .sort((a, b) => b.ts - a.ts);
+    return withTimestamps.slice(0, 18).map((x) => x.ch);
+  }, [liveChannels, prefs.channelCustomizations]);
+
+  const favoriteChannels = useMemo(() => {
+    const favIds = new Set<string>();
+    for (const list of prefs.favoriteChannelLists) {
+      for (const id of list.channelIds) favIds.add(id);
+    }
+    if (favIds.size === 0) return [];
+    return liveChannels.filter((ch) => favIds.has(ch.id)).slice(0, 24);
+  }, [liveChannels, prefs.favoriteChannelLists]);
 
   const updateActiveProfile = useCallback((updater: (p: UserProfile) => UserProfile) => {
     setPrefs((prev) => ({
@@ -899,6 +1125,36 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       sanitizedPatch.tmdbApiKey = cleanTmdbKey(sanitizedPatch.tmdbApiKey);
     }
     setPrefs((prev) => ({ ...prev, settings: { ...prev.settings, ...sanitizedPatch } }));
+  }, []);
+
+  const updateHomeRowOrder = useCallback((order: string[]) => {
+    setPrefs((prev) => ({
+      ...prev,
+      settings: { ...prev.settings, homeRowOrder: order },
+    }));
+  }, []);
+
+  const toggleHomeRowHidden = useCallback((rowId: string) => {
+    setPrefs((prev) => {
+      const current = new Set(prev.settings.hiddenHomeRows || []);
+      if (current.has(rowId)) current.delete(rowId);
+      else current.add(rowId);
+      return {
+        ...prev,
+        settings: { ...prev.settings, hiddenHomeRows: Array.from(current) },
+      };
+    });
+  }, []);
+
+  const restoreDefaultHomeLayout = useCallback(() => {
+    setPrefs((prev) => ({
+      ...prev,
+      settings: {
+        ...prev.settings,
+        homeRowOrder: [...DEFAULT_HOME_ROW_ORDER],
+        hiddenHomeRows: [],
+      },
+    }));
   }, []);
 
   const switchProfile = useCallback((profileId: string) => {
@@ -1058,12 +1314,40 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     [updateActiveProfile]
   );
 
+  const markSeriesWatched = useCallback(
+    (mediaId: string, allSeriesEpisodeIds: string[], watched: boolean) => {
+      updateActiveProfile((p) => {
+        const epSet = new Set(p.watchedEpisodeIds);
+        if (watched) {
+          for (const id of allSeriesEpisodeIds) epSet.add(id);
+        } else {
+          for (const id of allSeriesEpisodeIds) epSet.delete(id);
+        }
+        const nextMediaIds = watched
+          ? Array.from(new Set([...p.watchedMediaIds, mediaId]))
+          : p.watchedMediaIds.filter((id) => id !== mediaId);
+        const nextProgress = { ...p.progress };
+        if (watched && nextProgress[mediaId]) {
+          nextProgress[mediaId] = { ...nextProgress[mediaId], completed: true };
+        }
+        return {
+          ...p,
+          watchedMediaIds: nextMediaIds,
+          watchedEpisodeIds: Array.from(epSet),
+          progress: nextProgress,
+        };
+      });
+    },
+    [updateActiveProfile]
+  );
+
   const saveProgress = useCallback(
     (prog: WatchProgress, allSeriesEpisodeIds?: string[]) => {
+      const thresholdRatio = (latestPrefsRef.current.settings.completionThresholdPct || 90) / 100;
       updateActiveProfile((p) => {
         const isFinished =
           Boolean(prog.completed) ||
-          (prog.durationSec > 0 && prog.currentTimeSec / prog.durationSec >= 0.9);
+          (prog.durationSec > 0 && prog.currentTimeSec / prog.durationSec >= thresholdRatio);
         const nextEpWatched =
           isFinished && prog.episodeId && !p.watchedEpisodeIds.includes(prog.episodeId)
             ? [...p.watchedEpisodeIds, prog.episodeId]
@@ -1111,6 +1395,58 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     [updateActiveProfile]
   );
 
+  const addTvReminder = useCallback((reminder: Omit<TvReminder, 'id' | 'createdAt'>) => {
+    const entry: TvReminder = {
+      ...reminder,
+      id: `rem-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: Date.now(),
+    };
+    setPrefs((prev) => {
+      const filtered = (prev.tvReminders || []).filter(
+        (r) => !(r.channelId === entry.channelId && r.programId === entry.programId)
+      );
+      return {
+        ...prev,
+        tvReminders: [...filtered, entry].slice(-40),
+      };
+    });
+  }, []);
+
+  const removeTvReminder = useCallback((reminderId: string) => {
+    setPrefs((prev) => ({
+      ...prev,
+      tvReminders: (prev.tvReminders || []).filter((r) => r.id !== reminderId),
+    }));
+  }, []);
+
+  const setPreferredChannelVersion = useCallback((channelId: string, versionChannelId: string) => {
+    setPrefs((prev) => ({
+      ...prev,
+      preferredChannelVersion: {
+        ...(prev.preferredChannelVersion || {}),
+        [channelId]: versionChannelId,
+      },
+    }));
+  }, []);
+
+  const addSearchHistory = useCallback((term: string) => {
+    const clean = term.trim();
+    if (clean.length < 2) return;
+    setPrefs((prev) => {
+      const filtered = (prev.searchHistory || []).filter(
+        (t) => t.toLowerCase() !== clean.toLowerCase()
+      );
+      return {
+        ...prev,
+        searchHistory: [clean, ...filtered].slice(0, 12),
+      };
+    });
+  }, []);
+
+  const clearSearchHistory = useCallback(() => {
+    setPrefs((prev) => ({ ...prev, searchHistory: [] }));
+  }, []);
+
   const createCollection = useCallback(
     (name: string): string => {
       const id = `col-${Date.now()}`;
@@ -1152,11 +1488,40 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     [updateActiveProfile]
   );
 
+  // Batch lazy TMDB poster enrichments so scrolling through large IPTV VOD grids
+  // flushes once every 650ms instead of cloning a 50k+ array on every single card.
+  const pendingEnrichmentsRef = useRef<Map<string, Partial<MediaItem>>>(new Map());
+  const enrichFlushTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (enrichFlushTimerRef.current !== null) {
+        window.clearTimeout(enrichFlushTimerRef.current);
+      }
+    };
+  }, []);
+
   const enrichMediaItem = useCallback((mediaId: string, patch: Partial<MediaItem>) => {
-    setCatalog((prev) => ({
-      ...prev,
-      customMedia: prev.customMedia.map((m) => (m.id === mediaId ? { ...m, ...patch } : m)),
-    }));
+    const existing = pendingEnrichmentsRef.current.get(mediaId);
+    pendingEnrichmentsRef.current.set(mediaId, existing ? { ...existing, ...patch } : patch);
+    if (enrichFlushTimerRef.current !== null) return;
+    enrichFlushTimerRef.current = window.setTimeout(() => {
+      enrichFlushTimerRef.current = null;
+      const batch = pendingEnrichmentsRef.current;
+      if (batch.size === 0) return;
+      const snapshot = new Map(batch);
+      batch.clear();
+      setCatalog((prev) => {
+        let changed = false;
+        const nextMedia = prev.customMedia.map((m) => {
+          const p = snapshot.get(m.id);
+          if (!p) return m;
+          changed = true;
+          return { ...m, ...p };
+        });
+        return changed ? { ...prev, customMedia: nextMedia } : prev;
+      });
+    }, 650);
   }, []);
 
   const upsertSource = useCallback((source: SourceConfig) => {
@@ -1688,6 +2053,146 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
   }, []);
 
+  const addManualMatchOverride = useCallback(
+    (override: Omit<ManualMatchOverride, 'id' | 'createdAt'>) => {
+      const entry: ManualMatchOverride = {
+        ...override,
+        id: `ov-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        createdAt: Date.now(),
+      };
+      setPrefs((prev) => ({
+        ...prev,
+        manualMatchOverrides: [
+          ...(prev.manualMatchOverrides || []).filter(
+            (o) => !(o.sourceKey === entry.sourceKey && o.action === entry.action)
+          ),
+          entry,
+        ],
+      }));
+    },
+    []
+  );
+
+  const removeManualMatchOverride = useCallback((overrideId: string) => {
+    setPrefs((prev) => ({
+      ...prev,
+      manualMatchOverrides: (prev.manualMatchOverrides || []).filter((o) => o.id !== overrideId),
+    }));
+  }, []);
+
+  const setManualEpgBinding = useCallback((channelId: string, epgChannelId: string | null) => {
+    setPrefs((prev) => {
+      const next = { ...(prev.epgManualBindings || {}) };
+      if (!epgChannelId) delete next[channelId];
+      else next[channelId] = epgChannelId;
+      return { ...prev, epgManualBindings: next };
+    });
+  }, []);
+
+  const toggleCastilianIptvCategory = useCallback((categoryName: string) => {
+    const clean = categoryName.trim();
+    if (!clean) return;
+    setPrefs((prev) => {
+      const current = prev.settings.castilianIptvCategories || [];
+      const exists = current.some((c) => c.toLowerCase() === clean.toLowerCase());
+      const next = exists
+        ? current.filter((c) => c.toLowerCase() !== clean.toLowerCase())
+        : [...current, clean];
+      return {
+        ...prev,
+        settings: { ...prev.settings, castilianIptvCategories: next },
+      };
+    });
+  }, []);
+
+  const rebuildUnifiedIndex = useCallback(() => {
+    setIndexRebuildNonce((n) => n + 1);
+  }, []);
+
+  // Automatic non-blocking incremental sync on startup & app resume + manual trigger
+  const latestPrefsRef = useRef(prefs);
+  latestPrefsRef.current = prefs;
+  const latestCatalogRef = useRef(catalog);
+  latestCatalogRef.current = catalog;
+
+  const triggerIncrementalSync = useCallback(async (force = false) => {
+    const activeRealSources = latestPrefsRef.current.sources.filter(
+      (s) => s.enabled && !s.id.startsWith('demo-') && (s.type === 'plex' || s.type === 'iptv' || s.type === 'stremio')
+    );
+    if (activeRealSources.length === 0) return;
+
+    setIsBackgroundSyncing(true);
+    try {
+      const summary = await catalogSyncManager.syncSources({
+        sources: activeRealSources,
+        existingMedia: latestCatalogRef.current.customMedia,
+        existingChannels: latestCatalogRef.current.customChannels,
+        existingEpg: latestCatalogRef.current.customEpg,
+        corsProxyUrl: latestPrefsRef.current.settings.corsProxyUrl,
+        force,
+        onProviderStateChange: (pState) => {
+          setProviderSyncState((prev) => ({ ...prev, [pState.sourceId]: pState }));
+        },
+        onProviderDataReady: (outcome) => {
+          if (!outcome.ok || outcome.skipped) return;
+          setCatalog((prev) => ({
+            customMedia: outcome.media
+              ? computeIncrementalMediaDiff(prev.customMedia, outcome.media, outcome.sourceId).merged
+              : prev.customMedia,
+            customChannels: outcome.channels
+              ? computeIncrementalChannelDiff(prev.customChannels, outcome.channels, outcome.sourceId).merged
+              : prev.customChannels,
+            customEpg:
+              outcome.epg && outcome.epg.length > 0
+                ? filterEpgWindowSpain([...prev.customEpg, ...outcome.epg], undefined, Date.now(), 12, 48)
+                : prev.customEpg,
+          }));
+          setPrefs((prev) => ({
+            ...prev,
+            sources: prev.sources.map((s) =>
+              s.id === outcome.sourceId
+                ? {
+                    ...s,
+                    lastSyncedAt: outcome.syncedAt,
+                    status: 'ok',
+                    statusMessage: `Sincronizado (${outcome.addedCount} nuevos, ${outcome.updatedCount} actualizados)`,
+                  }
+                : s
+            ),
+          }));
+        },
+      });
+      setLastCatalogSyncAt(summary.finishedAt);
+      setPrefs((prev) => ({
+        ...prev,
+        providerSyncState: { ...(prev.providerSyncState || {}), ...summary.providerStates },
+      }));
+    } finally {
+      setIsBackgroundSyncing(false);
+    }
+  }, []);
+
+  // Auto-sync right after local catalog hydration (non-blocking) and on tab/app resume
+  const initialAutoSyncDoneRef = useRef(false);
+  useEffect(() => {
+    if (!catalogReady || initialAutoSyncDoneRef.current) return;
+    initialAutoSyncDoneRef.current = true;
+    const timer = window.setTimeout(() => {
+      void triggerIncrementalSync(false);
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [catalogReady, triggerIncrementalSync]);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void triggerIncrementalSync(false);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [triggerIncrementalSync]);
+
   const value: MediaStoreValue = {
     state,
     catalogReady,
@@ -1707,6 +2212,8 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     topRatedMedia,
     upcomingMedia,
     liveChannels,
+    recentlyWatchedChannels,
+    favoriteChannels,
     allChannelsIncludingHidden,
     allGroups,
     allMovieGroups,
@@ -1714,10 +2221,24 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     epgPrograms,
     epgByChannel,
     previousChannel,
+    isBackgroundSyncing,
+    lastCatalogSyncAt,
+    providerSyncState,
+    triggerIncrementalSync,
     getSmartOrderedSources,
+    decidePlaybackForMedia,
+    getUnifiedProgress,
+    addManualMatchOverride,
+    removeManualMatchOverride,
+    setManualEpgBinding,
+    toggleCastilianIptvCategory,
+    rebuildUnifiedIndex,
     matchItemSources,
     registerCatalogItem,
     updateSettings,
+    updateHomeRowOrder,
+    toggleHomeRowHidden,
+    restoreDefaultHomeLayout,
     switchProfile,
     addProfile,
     toggleWatchlist,
@@ -1725,8 +2246,14 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     toggleWatchedEpisode,
     markItemWatched,
     markSeasonWatched,
+    markSeriesWatched,
     saveProgress,
     clearProgress,
+    addTvReminder,
+    removeTvReminder,
+    setPreferredChannelVersion,
+    addSearchHistory,
+    clearSearchHistory,
     createCollection,
     deleteCollection,
     toggleMediaInCollection,

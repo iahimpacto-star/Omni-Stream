@@ -161,15 +161,18 @@ export const AddIptvModal: React.FC<AddIptvModalProps> = ({
         setParseProgress({ stage: label, percent: Math.max(15, Math.min(88, pct)) });
       });
 
-      const totalVod = parsed.movies.length + parsed.series.length;
+      const allVod = parsed.movies.concat(parsed.series);
+      const totalVod = allVod.length;
       if (parsed.channels.length === 0 && totalVod === 0) {
         setParseProgress(null);
         onFeedback('error', 'No se detectaron entradas #EXTINF con URLs válidas en el archivo M3U.');
         return;
       }
 
-      setParseProgress({ stage: 'Guardando en IndexedDB...', percent: 94 });
-      const httpStats = analyzePlaylistHttpStreams(parsed.channels, [...parsed.movies, ...parsed.series]);
+      setParseProgress({ stage: 'Preparando canales y catálogo...', percent: 94 });
+      await new Promise((r) => setTimeout(r, 16));
+
+      const httpStats = analyzePlaylistHttpStreams(parsed.channels, allVod);
       notifyHttpStreamsIfWeb(name, parsed.channels.length, totalVod, httpStats);
 
       const headerEpgUrl = !iptvEpgUrl.trim() ? extractEpgUrlFromM3uHeader(cleanText) || undefined : undefined;
@@ -189,38 +192,35 @@ export const AddIptvModal: React.FC<AddIptvModalProps> = ({
         statusMessage: `${parsed.channels.length} canales · ${parsed.movies.length} películas · ${parsed.series.length} series`,
       };
 
-      const allGroups = Array.from(
-        new Set(parsed.channels.map((ch) => (ch.group || 'General').trim() || 'General'))
-      );
-
       setParseProgress(null);
 
-      upsertSource(sourceConfig);
-      importSourceData(sourceId, {
-        channels: parsed.channels.length ? parsed.channels : undefined,
-        media: [...parsed.movies, ...parsed.series],
-        visibleGroups: allGroups,
-        hiddenGroups: [],
-        hasHttpStreams: httpStats.totalHttpCount > 0,
-        status: 'ok',
-        statusMessage: `${parsed.channels.length} canales · ${totalVod} VOD importados`,
-      });
-      setIptvName('');
-      setIptvM3uText('');
-      if (onImportComplete) {
-        onImportComplete({
-          sourceId,
-          sourceName: name,
-          channelsCount: parsed.channels.length,
-          vodCount: totalVod,
-          firstChannelId: parsed.channels[0]?.id,
+      React.startTransition(() => {
+        upsertSource(sourceConfig);
+        importSourceData(sourceId, {
+          channels: parsed.channels.length ? parsed.channels : undefined,
+          media: allVod.length ? allVod : undefined,
+          hiddenGroups: [],
+          hasHttpStreams: httpStats.totalHttpCount > 0,
+          status: 'ok',
+          statusMessage: `${parsed.channels.length} canales · ${totalVod} VOD importados`,
         });
-      } else {
-        onFeedback(
-          'ok',
-          `Lista "${name}" cargada al completo: ${parsed.channels.length} canales y ${totalVod} títulos VOD.`
-        );
-      }
+        setIptvName('');
+        setIptvM3uText('');
+        if (onImportComplete) {
+          onImportComplete({
+            sourceId,
+            sourceName: name,
+            channelsCount: parsed.channels.length,
+            vodCount: totalVod,
+            firstChannelId: parsed.channels[0]?.id,
+          });
+        } else {
+          onFeedback(
+            'ok',
+            `Lista "${name}" cargada al completo: ${parsed.channels.length} canales y ${totalVod} títulos VOD.`
+          );
+        }
+      });
     } catch {
       setParseProgress(null);
       onFeedback('error', 'No se pudo leer el archivo M3U. Comprueba que tenga formato #EXTM3U válido.');
@@ -325,88 +325,100 @@ export const AddIptvModal: React.FC<AddIptvModalProps> = ({
     };
 
     setParseProgress({ stage: 'Descargando...', percent: 10 });
-    const res = await syncIptvSource(candidateSource, state.settings.corsProxyUrl, (stage, percent) => {
-      setParseProgress({ stage, percent });
-    });
-    setParseProgress(null);
-
-    if (!res.ok) {
-      const attemptedUrl = iptvMode === 'xtream' ? cleanedXtreamServer : cleanedM3uUrl;
-      // Preserve the typed URL! Show automatic Diagnostic + Plan B Panel inside the same modal
-      setDiagnostic(
-        res.diagnostic || {
-          cause: isNative ? 'native_error' : 'network_error',
-          title: isNative
-            ? 'Error de conexión nativa en Android (CapacitorHttp)'
-            : 'No se pudo descargar la lista desde la URL',
-          detail: res.message,
-          suggestLocalFileUpload: true,
-          usedProxy: Boolean(res.usedProxy),
-          technical: {
-            platform: detectedPlatform,
-            isNativePlatform: isNative,
-            transportUsed: isNative ? 'CapacitorHttp' : res.usedProxy ? 'Proxy' : 'Directo',
-            initialUrl: attemptedUrl,
-            finalUrl: attemptedUrl,
-            httpStatus: 0,
-            errorMessage: res.message,
-          },
-        }
-      );
-      onFeedback('error', res.diagnostic?.title || res.message);
-      return;
-    }
-
-    if (res.httpStreamWarning) {
-      notifyHttpStreamsIfWeb(name, res.channels.length, res.media.length, res.httpStreamWarning);
-    }
-
-    const readySource: SourceConfig = {
-      ...candidateSource,
-      ...(res.resolvedXtream
-        ? {
-            xtreamServer: candidateSource.xtreamServer || res.resolvedXtream.server,
-            xtreamUser: candidateSource.xtreamUser || res.resolvedXtream.username,
-            xtreamPass: candidateSource.xtreamPass || res.resolvedXtream.password,
-          }
-        : {}),
-      epgUrl: candidateSource.epgUrl || res.discoveredEpgUrl,
-      itemCount: res.channels.length + res.media.length,
-      hasHttpStreams: Boolean(res.httpStreamWarning && res.httpStreamWarning.totalHttpCount > 0),
-      status: 'ok',
-      statusMessage: res.message,
-    };
-
-    const allGroups = Array.from(
-      new Set(res.channels.map((ch) => (ch.group || 'General').trim() || 'General'))
-    );
-
-    upsertSource(readySource);
-    importSourceData(sourceId, {
-      media: res.media.length ? res.media : undefined,
-      channels: res.channels.length ? res.channels : undefined,
-      epg: res.epg.length ? res.epg : undefined,
-      visibleGroups: allGroups,
-      hiddenGroups: [],
-      hasHttpStreams: readySource.hasHttpStreams,
-      status: 'ok',
-      statusMessage: res.message,
-    });
-    setIptvName('');
-    setIptvM3uUrl('');
-    setXtreamServer('');
-    setXtreamUser('');
-    setXtreamPass('');
-    if (onImportComplete) {
-      onImportComplete({
-        sourceId,
-        sourceName: name,
-        channelsCount: res.channels.length,
-        vodCount: res.media.length,
-        firstChannelId: res.channels[0]?.id,
+    try {
+      const res = await syncIptvSource(candidateSource, state.settings.corsProxyUrl, (stage, percent) => {
+        setParseProgress({ stage, percent });
       });
-    } else {
-      onFeedback('ok', res.message);
+
+      if (!res.ok) {
+        setParseProgress(null);
+        const attemptedUrl = iptvMode === 'xtream' ? cleanedXtreamServer : cleanedM3uUrl;
+        // Preserve the typed URL! Show automatic Diagnostic + Plan B Panel inside the same modal
+        setDiagnostic(
+          res.diagnostic || {
+            cause: isNative ? 'native_error' : 'network_error',
+            title: isNative
+              ? 'Error de conexión nativa en Android (CapacitorHttp)'
+              : 'No se pudo descargar la lista desde la URL',
+            detail: res.message,
+            suggestLocalFileUpload: true,
+            usedProxy: Boolean(res.usedProxy),
+            technical: {
+              platform: detectedPlatform,
+              isNativePlatform: isNative,
+              transportUsed: isNative ? 'CapacitorHttp' : res.usedProxy ? 'Proxy' : 'Directo',
+              initialUrl: attemptedUrl,
+              finalUrl: attemptedUrl,
+              httpStatus: 0,
+              errorMessage: res.message,
+            },
+          }
+        );
+        onFeedback('error', res.diagnostic?.title || res.message);
+        return;
+      }
+
+      setParseProgress({ stage: 'Preparando guía de TV y catálogo...', percent: 98 });
+      await new Promise((r) => setTimeout(r, 16));
+
+      if (res.httpStreamWarning) {
+        notifyHttpStreamsIfWeb(name, res.channels.length, res.media.length, res.httpStreamWarning);
+      }
+
+      const readySource: SourceConfig = {
+        ...candidateSource,
+        ...(res.resolvedXtream
+          ? {
+              xtreamServer: candidateSource.xtreamServer || res.resolvedXtream.server,
+              xtreamUser: candidateSource.xtreamUser || res.resolvedXtream.username,
+              xtreamPass: candidateSource.xtreamPass || res.resolvedXtream.password,
+            }
+          : {}),
+        epgUrl: candidateSource.epgUrl || res.discoveredEpgUrl,
+        itemCount: res.channels.length + res.media.length,
+        hasHttpStreams: Boolean(res.httpStreamWarning && res.httpStreamWarning.totalHttpCount > 0),
+        status: 'ok',
+        statusMessage: res.message,
+      };
+
+      setParseProgress(null);
+
+      React.startTransition(() => {
+        upsertSource(readySource);
+        importSourceData(sourceId, {
+          media: res.media.length ? res.media : undefined,
+          channels: res.channels.length ? res.channels : undefined,
+          epg: res.epg.length ? res.epg : undefined,
+          hiddenGroups: [],
+          hasHttpStreams: readySource.hasHttpStreams,
+          status: 'ok',
+          statusMessage: res.message,
+        });
+        setIptvName('');
+        setIptvM3uUrl('');
+        setXtreamServer('');
+        setXtreamUser('');
+        setXtreamPass('');
+        if (onImportComplete) {
+          onImportComplete({
+            sourceId,
+            sourceName: name,
+            channelsCount: res.channels.length,
+            vodCount: res.media.length,
+            firstChannelId: res.channels[0]?.id,
+          });
+        } else {
+          onFeedback('ok', res.message);
+        }
+      });
+    } catch (err) {
+      setParseProgress(null);
+      onFeedback(
+        'error',
+        err instanceof Error
+          ? `Error inesperado al importar IPTV: ${err.message}`
+          : 'Error inesperado al importar la lista IPTV.'
+      );
     }
   };
 

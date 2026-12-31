@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
-import { AuthGateScreen } from './components/AuthGateScreen';
 import { DetailModal } from './components/DetailModal';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { HomeView } from './components/HomeView';
@@ -15,12 +14,11 @@ import type { FilterScope } from './components/ContentGroupFilterPanel';
 import { SourcesSettingsModal, type ModalTab } from './components/SourcesSettingsModal';
 import { TopNav } from './components/TopNav';
 import { TvLinkModal } from './components/TvLinkModal';
-import { UpcomingView } from './components/UpcomingView';
 import { VideoPlayerModal } from './components/VideoPlayerModal';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { MediaStoreProvider, useMediaStore } from './context/MediaStore';
 import { PlatformProvider, usePlatform } from './context/PlatformContext';
-import { Play } from 'lucide-react';
+import { Bell, Play, Tv, X } from 'lucide-react';
 import {
   isNativeUniversalPlayerAvailable,
   launchNativeUniversalPlayer,
@@ -28,7 +26,7 @@ import {
 } from './services/nativePlayerBridge';
 import { getNextEpisodeAcrossSeasons } from './services/availabilityMatcher';
 import { isPinEnabled } from './services/pinLockService';
-import type { Episode, LiveChannel, MediaItem, NavTab, PlaybackSession, StreamSource } from './types/media';
+import type { Episode, LiveChannel, MediaItem, NavTab, PlaybackSession, StreamSource, TvReminder } from './types/media';
 
 function readInitialLinkCode(): string | null {
   if (typeof window === 'undefined') return null;
@@ -69,15 +67,17 @@ const OmniStreamShell: React.FC = () => {
   const { isTv, isMobile, registerBackHandler } = usePlatform();
   const {
     state,
-    activeProfile,
     liveChannels,
     epgByChannel,
     recordChannelWatch,
     toggleFavoriteChannel,
     saveProgress,
     markItemWatched,
-    getSmartOrderedSources,
+    decidePlaybackForMedia,
+    getUnifiedProgress,
     applyRemoteVault,
+    updateSettings,
+    removeTvReminder,
   } = useMediaStore();
   const activeNativeVodRef = useRef<{
     mediaId: string;
@@ -93,10 +93,20 @@ const OmniStreamShell: React.FC = () => {
     secondsLeft: number;
   } | null>(null);
 
-  const [showAppShell, setShowAppShell] = useState<boolean>(() => shouldOpenWebAppDirectly());
-  const [activeTab, setActiveTab] = useState<NavTab>(() => (Capacitor.isNativePlatform() ? 'live' : 'home'));
-  const [ambientColor, setAmbientColor] = useState<string>('#38bdf8');
+  const [showAppShell, setShowAppShell] = useState<boolean>(true);
+  const [activeTab, setActiveTab] = useState<NavTab>(() => {
+    const start = state.settings.startScreen || 'home';
+    if (start === 'movies' || start === 'series' || start === 'live') return start;
+    if (start === 'last_channel') return 'live';
+    if (start === 'last_tab' && state.settings.lastActiveTab && state.settings.lastActiveTab !== 'upcoming') {
+      return state.settings.lastActiveTab;
+    }
+    return 'home';
+  });
+  const [ambientColor, setAmbientColor] = useState<string>('#f59e0b');
   const [scrolled, setScrolled] = useState(false);
+  const [triggeredReminder, setTriggeredReminder] = useState<TvReminder | null>(null);
+  const notifiedReminderIdsRef = useRef<Set<string>>(new Set());
 
   const [detailItem, setDetailItem] = useState<MediaItem | null>(null);
   const [playbackSession, setPlaybackSession] = useState<PlaybackSession | null>(null);
@@ -105,7 +115,7 @@ const OmniStreamShell: React.FC = () => {
   const [sourcesInitialTab, setSourcesInitialTab] = useState<ModalTab>('plex');
   const [sourcesFilterScope, setSourcesFilterScope] = useState<FilterScope>('tv');
   const [sourcesFocusTmdb, setSourcesFocusTmdb] = useState(false);
-  const [liveInitialMode, setLiveInitialMode] = useState<'epg' | 'multi2' | 'multi4'>('epg');
+  const [liveInitialMode, setLiveInitialMode] = useState<'epg' | 'now'>('epg');
   const [liveInitialChannelId, setLiveInitialChannelId] = useState<string | undefined>(undefined);
   const [liveInitialSourceId, setLiveInitialSourceId] = useState<string | undefined>(undefined);
 
@@ -222,7 +232,7 @@ const OmniStreamShell: React.FC = () => {
                   item: vod.item,
                   nextEpisode: nextEp,
                   isNewSeason: nextEp.seasonNumber > vod.episode.seasonNumber,
-                  secondsLeft: 5,
+                  secondsLeft: state.settings.upNextCountdownSeconds || 10,
                 });
               }
             }
@@ -298,23 +308,25 @@ const OmniStreamShell: React.FC = () => {
   const handlePlayMedia = useCallback(
     (item: MediaItem, source?: StreamSource, episode?: Episode) => {
       const targetEpisode = episode || (item.kind === 'series' ? item.episodes?.[0] : undefined);
-      const ranked = getSmartOrderedSources(targetEpisode?.sources?.length ? targetEpisode.sources : item.sources);
-      const candidateSource = source || ranked[0];
+      const pool = targetEpisode?.sources?.length ? targetEpisode.sources : item.sources;
+      const decision = decidePlaybackForMedia(item, pool);
+      const candidateSource = source || decision.recommended?.source;
       if (!candidateSource || candidateSource.url.startsWith('xtream-series://')) {
         setDetailItem(item);
         return;
       }
       setDetailItem(null);
 
+      const existingProg = getUnifiedProgress(item);
+      const resumeSec =
+        existingProg &&
+        !existingProg.completed &&
+        (!targetEpisode || !existingProg.episodeId || existingProg.episodeId === targetEpisode.id) &&
+        existingProg.currentTimeSec > 10
+          ? Math.floor(existingProg.currentTimeSec)
+          : 0;
+
       if (isNativeUniversalPlayerAvailable()) {
-        const existingProg = activeProfile.progress[item.id];
-        const resumeSec =
-          existingProg &&
-          !existingProg.completed &&
-          (!targetEpisode || !existingProg.episodeId || existingProg.episodeId === targetEpisode.id) &&
-          existingProg.currentTimeSec > 10
-            ? Math.floor(existingProg.currentTimeSec)
-            : 0;
         activeNativeVodRef.current = {
           mediaId: item.id,
           episodeId: targetEpisode?.id,
@@ -339,9 +351,11 @@ const OmniStreamShell: React.FC = () => {
         mediaItem: item,
         episode: targetEpisode,
         streamSource: candidateSource,
+        startTimeSec: resumeSec,
+        failoverCandidates: decision.failoverCandidates.map((c) => c.source),
       });
     },
-    [getSmartOrderedSources, activeProfile.progress]
+    [decidePlaybackForMedia, getUnifiedProgress]
   );
 
   // 5-second automatic countdown after Native LibVLC finishes an episode (including across seasons)
@@ -359,28 +373,38 @@ const OmniStreamShell: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [nativeUpNext, handlePlayMedia]);
 
-  // On web browsers, present the clean explanatory landing page + Android APK download first.
-  // Inside the native Android APK (Capacitor.isNativePlatform() === true), launch straight into the app!
+  // Discreet non-intrusive TV reminder checker (never interrupts active movie/series playback)
+  useEffect(() => {
+    const checkReminders = () => {
+      const reminders = state.tvReminders || [];
+      if (reminders.length === 0) return;
+      const now = Date.now();
+      for (const rem of reminders) {
+        if (rem.endTime < now - 60_000) {
+          removeTvReminder(rem.id);
+          continue;
+        }
+        const fireAt = rem.startTime - rem.leadMinutes * 60_000;
+        if (now >= fireAt && now <= rem.endTime && !notifiedReminderIdsRef.current.has(rem.id)) {
+          notifiedReminderIdsRef.current.add(rem.id);
+          setTriggeredReminder(rem);
+          break;
+        }
+      }
+    };
+    checkReminders();
+    const timer = window.setInterval(checkReminders, 30_000);
+    return () => window.clearInterval(timer);
+  }, [state.tvReminders, removeTvReminder]);
+
   if (!showAppShell && !Capacitor.isNativePlatform()) {
     return <LandingPage onEnterWebPreview={() => setShowAppShell(true)} />;
   }
 
-  // Loading splash while Supabase checks persisted session
-  if (authLoading) {
-    return (
-      <div className="min-h-screen bg-[#090B10] flex flex-col items-center justify-center gap-4 text-slate-300">
-        <div className="w-12 h-12 rounded-2xl bg-white text-[#090B10] flex items-center justify-center font-display font-extrabold text-xl">
-          O
-        </div>
-        <div className="text-sm font-medium text-slate-400">Verificando sesión segura...</div>
-      </div>
-    );
-  }
-
-  // Mandatory Auth Gate before loading content (except explicit local preview when Supabase env vars aren't configured yet)
-  if (!user && !localPreviewActive) {
-    return <AuthGateScreen />;
-  }
+  // Offline-first: never block normal app usage behind a cloud AuthGateScreen
+  void authLoading;
+  void localPreviewActive;
+  void shouldOpenWebAppDirectly;
 
   const handlePlayChannel = (channel: LiveChannel) => {
     recordChannelWatch(channel.id);
@@ -427,30 +451,26 @@ const OmniStreamShell: React.FC = () => {
     });
   };
 
-  const handleOpenMultiviewFromPlayer = (channelId: string) => {
-    setLiveInitialChannelId(channelId);
-    setLiveInitialMode('multi4');
-    setActiveTab('live');
-  };
-
   const handleSelectTab = (tab: NavTab) => {
-    setActiveTab(tab);
-    if (tab === 'live') setLiveInitialMode('epg');
+    const normalized: NavTab = tab === 'upcoming' ? 'home' : tab;
+    setActiveTab(normalized);
+    if (normalized === 'live') setLiveInitialMode('epg');
+    updateSettings({ lastActiveTab: normalized });
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   return (
     <div
-      className={`min-h-screen bg-[#090B10] text-slate-100 relative overflow-x-hidden ${
+      className={`min-h-screen bg-[#07080B] text-slate-100 relative overflow-x-hidden ${
         isTv ? 'tv-overscan-root' : ''
       } ${isMobile ? 'mobile-safe-root' : ''}`}
     >
-      {/* Dynamic Ambient Glow behind top viewport */}
+      {/* Subtle Ambient Glow */}
       <div
         aria-hidden="true"
-        className="pointer-events-none fixed inset-x-0 top-0 h-[560px] z-0 transition-all duration-700"
+        className="pointer-events-none fixed inset-x-0 top-0 h-[520px] z-0 transition-all duration-700"
         style={{
-          background: `radial-gradient(ellipse 75% 55% at 50% -10%, ${ambientColor}33 0%, ${ambientColor}12 42%, transparent 78%)`,
+          background: `radial-gradient(ellipse 70% 50% at 50% -12%, ${ambientColor}24 0%, ${ambientColor}08 42%, transparent 76%)`,
         }}
       />
 
@@ -460,7 +480,7 @@ const OmniStreamShell: React.FC = () => {
         activeTab={activeTab}
         onSelectTab={handleSelectTab}
         onOpenSearch={() => setSearchOpen(true)}
-        onOpenSources={() => openSourcesModal('plex')}
+        onOpenSources={() => openSourcesModal('settings')}
         onOpenTvLink={user ? () => setTvLinkOpen(true) : undefined}
         onRequestPinUnlock={requestPinProtectedAction}
         scrolled={scrolled}
@@ -476,10 +496,6 @@ const OmniStreamShell: React.FC = () => {
               setLiveInitialMode('epg');
               setActiveTab('live');
             }}
-            onOpenUpcoming={() => {
-              setActiveTab('upcoming');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
             onSelectTab={handleSelectTab}
             onOpenTmdbSettings={() => openSourcesModal('settings', true)}
             onAmbientChange={setAmbientColor}
@@ -491,10 +507,7 @@ const OmniStreamShell: React.FC = () => {
             kind="movie"
             onSelectMedia={(item) => setDetailItem(item)}
             onPlayMedia={handlePlayMedia}
-            onOpenUpcoming={() => {
-              setActiveTab('upcoming');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
+            onOpenUpcoming={() => setActiveTab('home')}
             onOpenTmdbSettings={() => openSourcesModal('settings', true)}
             onOpenGroupFilters={() => openSourcesModal('groups', false, 'movies')}
             onAmbientChange={setAmbientColor}
@@ -506,20 +519,9 @@ const OmniStreamShell: React.FC = () => {
             kind="series"
             onSelectMedia={(item) => setDetailItem(item)}
             onPlayMedia={handlePlayMedia}
-            onOpenUpcoming={() => {
-              setActiveTab('upcoming');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
+            onOpenUpcoming={() => setActiveTab('home')}
             onOpenTmdbSettings={() => openSourcesModal('settings', true)}
             onOpenGroupFilters={() => openSourcesModal('groups', false, 'series')}
-            onAmbientChange={setAmbientColor}
-          />
-        )}
-
-        {activeTab === 'upcoming' && (
-          <UpcomingView
-            onSelectMedia={(item) => setDetailItem(item)}
-            onOpenSettings={() => openSourcesModal('settings', true)}
             onAmbientChange={setAmbientColor}
           />
         )}
@@ -527,6 +529,8 @@ const OmniStreamShell: React.FC = () => {
         {activeTab === 'live' && (
           <LiveTvView
             onOpenFullscreen={handlePlayChannel}
+            onSelectMedia={(item) => setDetailItem(item)}
+            onPlayMedia={handlePlayMedia}
             initialMode={liveInitialMode}
             initialChannelId={liveInitialChannelId}
             initialSourceId={liveInitialSourceId}
@@ -544,11 +548,12 @@ const OmniStreamShell: React.FC = () => {
         )}
       </main>
 
-      {/* Tactile fixed bottom navigation strictly in Mobile mode */}
+      {/* Tactile fixed bottom navigation strictly in Mobile mode: Inicio · Buscar · TV · Mi lista · Ajustes */}
       {isMobile && (
         <MobileBottomNav
           activeTab={activeTab}
           onSelectTab={handleSelectTab}
+          onOpenSearch={() => setSearchOpen(true)}
           onOpenSettings={() => openSourcesModal('settings')}
         />
       )}
@@ -567,7 +572,6 @@ const OmniStreamShell: React.FC = () => {
           session={playbackSession}
           onClose={() => setPlaybackSession(null)}
           onUpdateSession={(next) => setPlaybackSession(next)}
-          onOpenMultiview={handleOpenMultiviewFromPlayer}
         />
       )}
 
@@ -681,6 +685,69 @@ const OmniStreamShell: React.FC = () => {
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {triggeredReminder && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-20 sm:bottom-6 right-4 sm:right-6 z-50 w-[min(92vw,360px)] rounded-2xl bg-[#0D121D]/95 border border-sky-400/35 shadow-2xl backdrop-blur-xl p-4"
+        >
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-sky-500/20 border border-sky-400/30 flex items-center justify-center text-sky-300 shrink-0">
+              <Bell className="w-4 h-4" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-sky-300">
+                Recordatorio TV · {triggeredReminder.channelName}
+              </p>
+              <p className="text-sm font-bold text-white truncate mt-0.5">
+                {triggeredReminder.programTitle}
+              </p>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                {playbackSession?.mode === 'vod'
+                  ? 'Aviso discreto — tu reproducción actual no se interrumpirá.'
+                  : triggeredReminder.leadMinutes > 0
+                    ? `Empieza en ${triggeredReminder.leadMinutes} min.`
+                    : 'Comenzando ahora en directo.'}
+              </p>
+              <div className="flex items-center gap-2 mt-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const ch = liveChannels.find((c) => c.id === triggeredReminder.channelId);
+                    removeTvReminder(triggeredReminder.id);
+                    setTriggeredReminder(null);
+                    if (ch) handlePlayChannel(ch);
+                    else handleSelectTab('live');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white text-[#090B10] hover:bg-slate-200 text-xs font-bold cursor-pointer"
+                >
+                  <Tv className="w-3.5 h-3.5" />
+                  <span>Ir al canal</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    removeTvReminder(triggeredReminder.id);
+                    setTriggeredReminder(null);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 text-xs font-semibold cursor-pointer"
+                >
+                  Descartar
+                </button>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTriggeredReminder(null)}
+              aria-label="Cerrar recordatorio"
+              className="text-slate-400 hover:text-white p-1 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         </div>
       )}

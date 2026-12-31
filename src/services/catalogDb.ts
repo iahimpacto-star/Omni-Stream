@@ -130,6 +130,24 @@ export async function saveCatalogToDb(payload: CatalogDbPayload): Promise<void> 
   }
 }
 
+export async function saveCatalogSliceToDb<K extends keyof CatalogDbPayload>(
+  key: K,
+  value: CatalogDbPayload[K]
+): Promise<void> {
+  if (!isIndexedDbAvailable()) return;
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_CATALOG, 'readwrite');
+      tx.objectStore(STORE_CATALOG).put(value, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Gracefully ignore storage quota / private mode failures
+  }
+}
+
 export async function clearCatalogDb(): Promise<void> {
   if (!isIndexedDbAvailable()) return;
   try {

@@ -6,13 +6,14 @@ import {
   ChevronUp,
   ExternalLink,
   FastForward,
-  Grid2x2,
   Languages,
   Layers,
   ListVideo,
   Maximize,
   Minimize,
+  Moon,
   Pause,
+  PictureInPicture2,
   Play,
   RotateCcw,
   RotateCw,
@@ -45,6 +46,8 @@ import { getNextEpisodeAcrossSeasons } from '../services/availabilityMatcher';
 import { fetchSeriesSeasonEpisodes } from '../services/catalogService';
 import { sanitizeExternalUrl } from '../utils/sanitizer';
 import { isUnencryptedHttpUrl } from '../utils/urlPolicy';
+import { canPreservePositionAcrossSources } from '../services/playbackDecisionEngine';
+import { classifyAppError } from '../services/errorClassifier';
 import { HlsVideo, type MediaTrackOption, type StreamStats } from './HlsVideo';
 import { ChannelLogo, MediaArtwork, SOURCE_TYPE_META } from './MediaArtwork';
 
@@ -52,7 +55,6 @@ interface VideoPlayerModalProps {
   session: PlaybackSession;
   onClose: () => void;
   onUpdateSession: (next: PlaybackSession) => void;
-  onOpenMultiview: (channelId: string) => void;
 }
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 2];
@@ -61,7 +63,6 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   session,
   onClose,
   onUpdateSession,
-  onOpenMultiview,
 }) => {
   const {
     state,
@@ -75,6 +76,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     registerCatalogItem,
     toggleFavoriteChannel,
     recordChannelWatch,
+    updateSettings,
   } = useMediaStore();
 
   const { isMobile, isNativeCapacitor, registerBackHandler } = usePlatform();
@@ -84,6 +86,16 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const hideTimerRef = useRef<number | null>(null);
   const lastSavedSecRef = useRef<number>(0);
   const lastTapRef = useRef<{ time: number; side: 'left' | 'right' } | null>(null);
+  const playbackStartTsRef = useRef<number>(Date.now());
+
+  const seekStep = state.settings.seekStepSeconds || 15;
+  const upNextDefaultSeconds = state.settings.upNextCountdownSeconds || 10;
+  const subtitleStyle = state.settings.subtitleStyle || {
+    size: 'md' as const,
+    color: 'white' as const,
+    background: 'semi' as const,
+    offsetSec: 0,
+  };
 
   const [osdVisible, setOsdVisible] = useState(true);
   const [isPlaying, setIsPlaying] = useState(true);
@@ -100,9 +112,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const [selectedAudioTrackId, setSelectedAudioTrackId] = useState<number>(0);
   const [selectedSubtitleTrackId, setSelectedSubtitleTrackId] = useState<number>(-1);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [activePopover, setActivePopover] = useState<'none' | 'source' | 'audio' | 'subs' | 'speed'>('none');
+  const [activePopover, setActivePopover] = useState<'none' | 'source' | 'audio' | 'subs' | 'speed' | 'sleep'>('none');
+  const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(null);
   const [channelDrawerOpen, setChannelDrawerOpen] = useState(false);
   const [showTechInfo, setShowTechInfo] = useState(false);
+  const [startupMs, setStartupMs] = useState<number | null>(null);
+  const [lastSanitizedError, setLastSanitizedError] = useState<string | null>(null);
   const [failedSourceIds, setFailedSourceIds] = useState<string[]>([]);
   const [failoverNotice, setFailoverNotice] = useState<string | null>(null);
   const [upNextCountdown, setUpNextCountdown] = useState<number | null>(null);
@@ -118,6 +133,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   });
 
   const isLive = session.mode === 'live' && Boolean(session.channel);
+  const pipSupported = typeof document !== 'undefined' && Boolean(document.pictureInPictureEnabled) && !isLive;
 
   const availableSources: StreamSource[] = useMemo(() => {
     if (isLive) return [];
@@ -127,15 +143,37 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     return getSmartOrderedSources(raw);
   }, [isLive, session.episode, session.mediaItem, getSmartOrderedSources]);
 
-  // Reset Smart Play failover & Up Next state whenever title/episode changes
+  // Reset Smart Play failover, startup timer & Up Next state whenever title/episode changes
   useEffect(() => {
     setFailedSourceIds([]);
     setFailoverNotice(null);
     setUpNextCountdown(null);
     setUpNextCancelled(false);
     setNextSeasonEpisodeFallback(null);
+    setStartupMs(null);
+    setLastSanitizedError(null);
+    playbackStartTsRef.current = Date.now();
     autoSkippedIntroForRef.current = null;
-  }, [session.mediaItem?.id, session.episode?.id]);
+  }, [session.mediaItem?.id, session.episode?.id, session.channel?.id]);
+
+  // Sleep timer countdown (pauses playback cleanly upon expiry)
+  useEffect(() => {
+    if (sleepRemainingSec === null) return;
+    if (sleepRemainingSec <= 0) {
+      setSleepRemainingSec(null);
+      const v = videoRef.current;
+      if (v && !v.paused) {
+        v.pause();
+        setIsPlaying(false);
+      }
+      setExternalNotice('Temporizador de apagado completado: reproducción en pausa.');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setSleepRemainingSec((s) => (s !== null ? s - 1 : null));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [sleepRemainingSec]);
 
   const activeSource = session.streamSource || availableSources[0];
   const streamUrl = isLive ? session.channel!.streamUrl : activeSource?.url || '';
@@ -265,26 +303,59 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     };
   }, [isNativeCapacitor, isMobile]);
 
-  // Smart Play automatic failover to next available source on stream failure
+  // Strict hierarchical automatic failover to next confirmed Castilian source on stream failure,
+  // preserving playback position when edition & duration are compatible.
   const handleStreamFatalError = useCallback(
     (reason?: string) => {
+      const errProvider = isLive
+        ? 'iptv'
+        : activeSource?.sourceType === 'plex' ||
+          activeSource?.sourceType === 'iptv' ||
+          activeSource?.sourceType === 'stremio'
+        ? activeSource.sourceType
+        : 'player';
+      if (reason) {
+        const classified = classifyAppError(reason, { provider: errProvider });
+        setLastSanitizedError(classified.userMessage);
+      }
       if (isLive || !activeSource) {
-        if (reason) setFailoverNotice(`${reason} Prueba «Abrir en reproductor externo».`);
+        if (reason) {
+          const classified = classifyAppError(reason, { provider: 'iptv' });
+          setFailoverNotice(`${classified.userMessage} ${classified.recommendedAction}`);
+        }
         return;
       }
       const nextFailed = Array.from(new Set([...failedSourceIds, activeSource.id]));
-      const fallback = availableSources.find((s) => !nextFailed.includes(s.id));
+      const candidatePool =
+        session.failoverCandidates && session.failoverCandidates.length > 0
+          ? session.failoverCandidates
+          : availableSources;
+      const fallback =
+        candidatePool.find((s) => !nextFailed.includes(s.id)) ||
+        availableSources.find((s) => !nextFailed.includes(s.id)) ||
+        null;
+
       if (fallback) {
         setFailedSourceIds(nextFailed);
+        const currentPos = Math.floor(videoRef.current?.currentTime || currentTime || 0);
+        const preservePos = canPreservePositionAcrossSources(activeSource, fallback);
+        const nextStartSec = preservePos && currentPos > 5 ? currentPos : 0;
         setFailoverNotice(
-          `Fuente no disponible · Cambiando automáticamente a ${fallback.serverName} (${fallback.quality})`
+          preservePos && nextStartSec > 0
+            ? `Fuente no disponible · Cambiando a ${fallback.serverName} (${fallback.quality}) conservando tu posición`
+            : `Fuente no disponible · Cambiando automáticamente a ${fallback.serverName} (${fallback.quality})`
         );
-        onUpdateSession({ ...session, streamSource: fallback });
+        onUpdateSession({
+          ...session,
+          streamSource: fallback,
+          startTimeSec: nextStartSec,
+        });
       } else if (reason) {
-        setFailoverNotice(`${reason} Puedes abrirlo en VLC / MX Player / Nova.`);
+        const classified = classifyAppError(reason, { provider: errProvider });
+        setFailoverNotice(`${classified.userMessage} ${classified.recommendedAction}`);
       }
     },
-    [isLive, activeSource, failedSourceIds, availableSources, onUpdateSession, session]
+    [isLive, activeSource, failedSourceIds, session, availableSources, currentTime, onUpdateSession]
   );
 
   useEffect(() => {
@@ -293,14 +364,17 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     return () => window.clearTimeout(t);
   }, [failoverNotice]);
 
-  // Resume position for VOD
+  // Resume position for VOD (honors cross-provider failover/resume startTimeSec first)
   const initialStartSec = useMemo(() => {
     if (isLive || !session.mediaItem) return 0;
+    if (typeof session.startTimeSec === 'number' && session.startTimeSec > 0) {
+      return session.startTimeSec;
+    }
     const prog = activeProfile.progress[session.mediaItem.id];
     if (!prog || prog.completed) return 0;
     if (session.episode && prog.episodeId && prog.episodeId !== session.episode.id) return 0;
     return prog.currentTimeSec > 10 ? prog.currentTimeSec : 0;
-  }, [isLive, session.mediaItem, session.episode, activeProfile.progress]);
+  }, [isLive, session.mediaItem, session.episode, session.startTimeSec, activeProfile.progress]);
 
   const allSeriesEpisodeIds = useMemo(
     () => (session.mediaItem?.episodes || []).map((e) => e.id),
@@ -430,8 +504,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         saveProgress(
           {
             mediaId: session.mediaItem.id,
+            canonicalKey:
+              session.mediaItem.imdbId ||
+              (session.mediaItem.tmdbId ? `tmdb:${session.mediaItem.tmdbId}` : session.mediaItem.id),
             episodeId: session.episode?.id,
             sourceId: activeSource?.id || '',
+            providerType: activeSource?.sourceType,
+            edition: activeSource?.edition,
             currentTimeSec: forceCompleted && dur > 0 ? Math.floor(dur) : Math.floor(cur),
             durationSec: Math.floor(dur),
             updatedAt: Date.now(),
@@ -530,10 +609,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         togglePlay();
       } else if (e.key === 'ArrowLeft' && !isLive) {
         e.preventDefault();
-        seekBy(-10);
+        seekBy(-seekStep);
       } else if (e.key === 'ArrowRight' && !isLive) {
         e.preventDefault();
-        seekBy(10);
+        seekBy(seekStep);
       } else if (e.key === 'ArrowUp' && isLive) {
         e.preventDefault();
         zapChannel(1);
@@ -601,7 +680,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       const now = Date.now();
       if (lastTapRef.current && lastTapRef.current.side === side && now - lastTapRef.current.time < 320) {
         lastTapRef.current = null;
-        seekBy(side === 'left' ? -10 : 10);
+        seekBy(side === 'left' ? -seekStep : seekStep);
         setDoubleTapFeedback(side);
         window.setTimeout(() => setDoubleTapFeedback(null), 650);
         return;
@@ -614,6 +693,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   };
 
   const handleTimeUpdate = (cur: number, dur: number) => {
+    if (startupMs === null && cur > 0.1) {
+      setStartupMs(Math.max(1, Date.now() - playbackStartTsRef.current));
+    }
     setCurrentTime(cur);
     if (dur > 0) setDuration(dur);
 
@@ -640,8 +722,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       saveProgress(
         {
           mediaId: session.mediaItem.id,
+          canonicalKey:
+            session.mediaItem.imdbId ||
+            (session.mediaItem.tmdbId ? `tmdb:${session.mediaItem.tmdbId}` : session.mediaItem.id),
           episodeId: session.episode?.id,
           sourceId: activeSource?.id || '',
+          providerType: activeSource?.sourceType,
+          edition: activeSource?.edition,
           currentTimeSec: Math.floor(cur),
           durationSec: Math.floor(dur || (session.episode?.durationMinutes || session.mediaItem.durationMinutes) * 60),
           updatedAt: Date.now(),
@@ -701,6 +788,28 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
   const aspectLabel = aspectMode === 'contain' ? 'Ajustar' : aspectMode === 'cover' ? 'Rellenar' : '16:9';
   const remainingSec = Math.max(0, duration - currentTime);
+  const estimatedFinishClock = useMemo(() => {
+    if (isLive || remainingSec <= 10) return null;
+    const finishMs = Date.now() + (remainingSec / Math.max(0.25, playbackRate)) * 1000;
+    return formatClockTime(finishMs);
+  }, [isLive, remainingSec, playbackRate]);
+
+  const togglePictureInPicture = useCallback(async () => {
+    const v = videoRef.current;
+    if (!v || !pipSupported) return;
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+      } else {
+        await v.requestPictureInPicture();
+      }
+    } catch {
+      setExternalNotice('Imagen sobre imagen (PiP) no está disponible para este stream.');
+    }
+  }, [pipSupported]);
+
+  const droppedFrames = videoRef.current?.getVideoPlaybackQuality?.()?.droppedVideoFrames ?? 0;
+  const totalFrames = videoRef.current?.getVideoPlaybackQuality?.()?.totalVideoFrames ?? 0;
 
   const audioTracks: MediaTrackOption[] = useMemo(() => {
     if (discoveredAudioTracks.length > 0) return discoveredAudioTracks;
@@ -771,13 +880,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               state.settings.autoPlayNextEpisode !== false
             ) {
               setOsdVisible(true);
-              setUpNextCountdown(5);
+              setUpNextCountdown(upNextDefaultSeconds);
             }
           }}
         />
       </div>
 
-      {/* Mobile Double-Tap ±10s Visual Feedback */}
+      {/* Mobile Double-Tap Seek Visual Feedback */}
       {doubleTapFeedback && (
         <div
           aria-hidden="true"
@@ -788,11 +897,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           {doubleTapFeedback === 'left' ? (
             <>
               <RotateCcw className="w-5 h-5" />
-              <span>-10s</span>
+              <span>-{seekStep}s</span>
             </>
           ) : (
             <>
-              <span>+10s</span>
+              <span>+{seekStep}s</span>
               <RotateCw className="w-5 h-5" />
             </>
           )}
@@ -806,11 +915,14 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         </div>
       )}
 
-      {/* Technical Stream Info Overlay (Live TV / VOD) */}
+      {/* Discreet Technical Playback Info Panel (zero credentials / private URLs) */}
       {showTechInfo && (
-        <div className="absolute top-20 left-6 z-30 w-72 rounded-xl bg-[#090B10]/90 backdrop-blur-xl border border-white/15 p-4 text-xs space-y-1.5">
-          <div className="font-display font-semibold text-white flex items-center justify-between">
-            <span>Información técnica del stream</span>
+        <div
+          data-testid="player-technical-info-panel"
+          className="absolute top-20 left-6 z-30 w-80 rounded-xl bg-[#090B10]/92 backdrop-blur-xl border border-white/15 p-4 text-xs space-y-1.5 shadow-2xl"
+        >
+          <div className="font-display font-semibold text-white flex items-center justify-between pb-1 border-b border-white/10">
+            <span>Información de reproducción</span>
             <button
               type="button"
               onClick={() => setShowTechInfo(false)}
@@ -820,8 +932,26 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             </button>
           </div>
           <div className="flex justify-between text-slate-300">
-            <span className="text-slate-400">Protocolo</span>
-            <span className="font-mono">{stats.protocol}</span>
+            <span className="text-slate-400">Proveedor</span>
+            <span className="font-semibold text-white">
+              {isLive
+                ? 'IPTV Directo'
+                : activeSource
+                  ? SOURCE_TYPE_META[activeSource.sourceType].label
+                  : 'N/D'}
+            </span>
+          </div>
+          <div className="flex justify-between text-slate-300">
+            <span className="text-slate-400">Servidor / Lista</span>
+            <span className="truncate max-w-[165px]">
+              {isLive ? session.channel?.playlistName : activeSource?.serverName || 'Local'}
+            </span>
+          </div>
+          <div className="flex justify-between text-slate-300">
+            <span className="text-slate-400">Protocolo / Modo</span>
+            <span className="font-mono">
+              {stats.protocol} · {streamFormat === 'mp4' ? 'Direct Play' : 'Adaptativo'}
+            </span>
           </div>
           <div className="flex justify-between text-slate-300">
             <span className="text-slate-400">Resolución</span>
@@ -830,15 +960,41 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             </span>
           </div>
           <div className="flex justify-between text-slate-300">
-            <span className="text-slate-400">Búfer</span>
-            <span className="font-mono tabular-nums">{stats.bufferSeconds} s</span>
-          </div>
-          <div className="flex justify-between text-slate-300">
-            <span className="text-slate-400">Fuente</span>
-            <span className="truncate max-w-[140px]">
-              {isLive ? session.channel?.playlistName : activeSource?.serverName}
+            <span className="text-slate-400">Códec / HDR</span>
+            <span className="font-mono truncate max-w-[165px]">
+              {(isLive ? session.channel?.codec : activeSource?.codec) || 'Auto'}
+              {/HDR|DV/i.test(activeSource?.quality || '') ? ' · HDR' : ''}
             </span>
           </div>
+          <div className="flex justify-between text-slate-300">
+            <span className="text-slate-400">Audio / Idioma</span>
+            <span className="truncate max-w-[165px]">
+              {audioTracks.find((a) => a.id === selectedAudioTrackId)?.label || 'Castellano'}
+            </span>
+          </div>
+          <div className="flex justify-between text-slate-300">
+            <span className="text-slate-400">Búfer / Perfil</span>
+            <span className="font-mono tabular-nums">
+              {stats.bufferSeconds} s ({state.settings.bufferProfile || 'auto'})
+            </span>
+          </div>
+          <div className="flex justify-between text-slate-300">
+            <span className="text-slate-400">Fotogramas perdidos</span>
+            <span className="font-mono tabular-nums">
+              {droppedFrames} / {totalFrames}
+            </span>
+          </div>
+          {startupMs !== null && (
+            <div className="flex justify-between text-slate-300">
+              <span className="text-slate-400">Tiempo de inicio</span>
+              <span className="font-mono tabular-nums">{startupMs} ms</span>
+            </div>
+          )}
+          {lastSanitizedError && (
+            <div className="pt-1.5 mt-1 border-t border-white/10 text-[11px] text-amber-300 leading-snug">
+              Último aviso: {lastSanitizedError}
+            </div>
+          )}
         </div>
       )}
 
@@ -879,7 +1035,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           <div className="h-1 bg-white/15">
             <div
               className="h-full bg-sky-400 transition-all duration-1000 ease-linear"
-              style={{ width: `${Math.max(0, Math.min(100, ((5 - upNextCountdown) / 5) * 100))}%` }}
+              style={{
+                width: `${Math.max(
+                  0,
+                  Math.min(100, ((upNextDefaultSeconds - upNextCountdown) / Math.max(1, upNextDefaultSeconds)) * 100)
+                )}%`,
+              }}
             />
           </div>
 
@@ -1040,17 +1201,6 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenMultiview(session.channel!.id);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-medium text-white cursor-pointer"
-              >
-                <Grid2x2 className="w-4 h-4" />
-                <span className="hidden sm:inline">Multipantalla</span>
-              </button>
-              <button
-                type="button"
                 onClick={() => setChannelDrawerOpen((v) => !v)}
                 className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-medium text-white cursor-pointer"
               >
@@ -1103,6 +1253,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             />
             <div className="flex items-center justify-between text-xs font-mono text-slate-300 mt-1 tabular-nums">
               <span>{formatVideoSeconds(currentTime)}</span>
+              {estimatedFinishClock && (
+                <span className="text-slate-400">Termina a las {estimatedFinishClock}</span>
+              )}
               <span>-{formatVideoSeconds(remainingSec)}</span>
             </div>
           </div>
@@ -1172,18 +1325,22 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               <>
                 <button
                   type="button"
-                  onClick={() => seekBy(-10)}
-                  aria-label="Retroceder 10 segundos"
-                  className="p-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
+                  onClick={() => seekBy(-seekStep)}
+                  aria-label={`Retroceder ${seekStep} segundos`}
+                  title={`Retroceder ${seekStep} s`}
+                  className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-mono transition-colors cursor-pointer"
                 >
                   <RotateCcw className="w-4 h-4" />
+                  <span className="hidden sm:inline">{seekStep}</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => seekBy(10)}
-                  aria-label="Avanzar 10 segundos"
-                  className="p-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
+                  onClick={() => seekBy(seekStep)}
+                  aria-label={`Avanzar ${seekStep} segundos`}
+                  title={`Avanzar ${seekStep} s`}
+                  className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-mono transition-colors cursor-pointer"
                 >
+                  <span className="hidden sm:inline">{seekStep}</span>
                   <RotateCw className="w-4 h-4" />
                 </button>
               </>
@@ -1308,8 +1465,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   <span className="hidden sm:inline">Subtítulos</span>
                 </button>
                 {activePopover === 'subs' && (
-                  <div className="absolute bottom-12 right-0 w-48 rounded-xl bg-[#121620]/95 backdrop-blur-xl border border-white/15 p-1.5 shadow-2xl">
-                    <div className="px-2 py-1 text-[11px] font-semibold text-slate-400">Subtítulos</div>
+                  <div className="absolute bottom-12 right-0 w-60 rounded-xl bg-[#121620]/95 backdrop-blur-xl border border-white/15 p-2 shadow-2xl space-y-2">
+                    <div className="px-2 py-0.5 text-[11px] font-semibold text-slate-400">Subtítulos</div>
                     {subtitleTracks.map((sub) => (
                       <button
                         key={sub.id}
@@ -1318,13 +1475,52 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                           setSelectedSubtitleTrackId(sub.id);
                           setActivePopover('none');
                         }}
-                        className={`w-full text-left px-2.5 py-2 rounded-lg text-xs cursor-pointer ${
+                        className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs cursor-pointer ${
                           selectedSubtitleTrackId === sub.id ? 'bg-white text-[#090B10] font-semibold' : 'text-slate-200 hover:bg-white/10'
                         }`}
                       >
                         {sub.label}
                       </button>
                     ))}
+                    <div className="pt-2 border-t border-white/10 space-y-1.5 px-1">
+                      <div className="text-[10px] font-semibold text-slate-400">Estilo de subtítulos</div>
+                      <div className="flex items-center gap-1">
+                        {(['sm', 'md', 'lg'] as const).map((sz) => (
+                          <button
+                            key={sz}
+                            type="button"
+                            onClick={() =>
+                              updateSettings({ subtitleStyle: { ...subtitleStyle, size: sz } })
+                            }
+                            className={`flex-1 py-1 rounded text-[10px] font-semibold cursor-pointer ${
+                              subtitleStyle.size === sz
+                                ? 'bg-white text-[#090B10]'
+                                : 'bg-white/10 text-slate-300'
+                            }`}
+                          >
+                            {sz === 'sm' ? 'Pequeño' : sz === 'md' ? 'Medio' : 'Grande'}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="flex items-center gap-1">
+                        {(['white', 'yellow', 'cyan'] as const).map((c) => (
+                          <button
+                            key={c}
+                            type="button"
+                            onClick={() =>
+                              updateSettings({ subtitleStyle: { ...subtitleStyle, color: c } })
+                            }
+                            className={`flex-1 py-1 rounded text-[10px] font-semibold cursor-pointer ${
+                              subtitleStyle.color === c
+                                ? 'bg-sky-400 text-[#090B10]'
+                                : 'bg-white/10 text-slate-300'
+                            }`}
+                          >
+                            {c === 'white' ? 'Blanco' : c === 'yellow' ? 'Amarillo' : 'Cian'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   </div>
                 )}
               </div>
@@ -1360,6 +1556,57 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   </div>
                 )}
               </div>
+            )}
+
+            {/* Sleep Timer */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setActivePopover((p) => (p === 'sleep' ? 'none' : 'sleep'))}
+                title="Temporizador de apagado"
+                aria-label="Temporizador de apagado"
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium cursor-pointer ${
+                  sleepRemainingSec !== null
+                    ? 'bg-sky-500/25 border border-sky-400/50 text-sky-200'
+                    : 'bg-white/10 hover:bg-white/20 text-white'
+                }`}
+              >
+                <Moon className="w-3.5 h-3.5" />
+                {sleepRemainingSec !== null && (
+                  <span className="font-mono tabular-nums">{Math.ceil(sleepRemainingSec / 60)}m</span>
+                )}
+              </button>
+              {activePopover === 'sleep' && (
+                <div className="absolute bottom-12 right-0 w-40 rounded-xl bg-[#121620]/95 backdrop-blur-xl border border-white/15 p-1.5 shadow-2xl">
+                  <div className="px-2 py-1 text-[11px] font-semibold text-slate-400">Apagado automático</div>
+                  {[0, 15, 30, 45, 60].map((mins) => (
+                    <button
+                      key={mins}
+                      type="button"
+                      onClick={() => {
+                        setSleepRemainingSec(mins === 0 ? null : mins * 60);
+                        setActivePopover('none');
+                      }}
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-white/10 cursor-pointer"
+                    >
+                      {mins === 0 ? 'Desactivado' : `${mins} minutos`}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Picture-in-Picture (only when genuinely supported) */}
+            {pipSupported && (
+              <button
+                type="button"
+                onClick={() => void togglePictureInPicture()}
+                title="Imagen sobre imagen (PiP)"
+                aria-label="Imagen sobre imagen"
+                className="p-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+              >
+                <PictureInPicture2 className="w-4 h-4" />
+              </button>
             )}
 
             {/* Aspect Ratio Toggle */}

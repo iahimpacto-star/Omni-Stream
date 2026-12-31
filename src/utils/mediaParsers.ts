@@ -547,7 +547,7 @@ export function parseM3UContent(
   };
 }
 
-function yieldToMainThread(): Promise<void> {
+export function yieldToMainThread(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
@@ -558,22 +558,24 @@ export interface M3uParseLiveCounts {
 }
 
 /**
- * Batched asynchronous M3U/M3U8 parser that yields between chunks so massive playlists
- * (thousands of channels/VOD) never freeze the UI thread, emitting live counters.
+ * Streaming, time-budgeted asynchronous M3U/M3U8 parser.
+ * Scans the raw string directly with `indexOf('\n')` (zero giant `split()` array allocation)
+ * and yields back to the browser/Android WebView every ~14 ms so even 100 MB+ playlists
+ * never freeze the UI thread, emitting live counters throughout.
  */
 export async function parseM3UContentAsync(
   content: string,
   sourceId: string,
   playlistName: string,
   onProgress?: (percent: number, counts: M3uParseLiveCounts) => void,
-  batchSize = 2000
+  batchSize = 400
 ): Promise<ParsedM3UResult> {
   const sizeCheck = validateM3uPayloadSize(content);
   if (!sizeCheck.ok) {
     throw new Error(sizeCheck.error || 'Archivo M3U demasiado grande.');
   }
-  const lines = content.split(/\r?\n/);
-  const total = Math.max(1, lines.length);
+
+  const totalLen = Math.max(1, content.length);
   const state = {
     channels: [] as LiveChannel[],
     movies: [] as MediaItem[],
@@ -582,30 +584,49 @@ export async function parseM3UContentAsync(
   };
 
   let currentExtInf: string | null = null;
+  let pos = 0;
+  let lineIndex = 0;
+  let linesInSlice = 0;
+  const nowFn = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  let sliceStart = nowFn();
+  let lastProgressReport = 0;
 
-  for (let start = 0; start < lines.length; start += batchSize) {
-    const end = Math.min(lines.length, start + batchSize);
-    for (let i = start; i < end; i++) {
-      const line = lines[i].trim();
-      if (!line) continue;
+  while (pos < content.length) {
+    const nl = content.indexOf('\n', pos);
+    const lineEnd = nl === -1 ? content.length : nl;
+    let rawLine = content.slice(pos, lineEnd);
+    pos = nl === -1 ? content.length : nl + 1;
+    const idx = lineIndex++;
+
+    if (rawLine.endsWith('\r')) {
+      rawLine = rawLine.slice(0, -1);
+    }
+    const line = rawLine.trim();
+    if (line) {
       if (line.startsWith('#EXTINF:')) {
         currentExtInf = line;
-        continue;
-      }
-      if (line.startsWith('#')) continue;
-
-      if (currentExtInf && /^https?:\/\//i.test(line)) {
-        processM3UEntry(currentExtInf, line, i, sourceId, playlistName, state);
+      } else if (!line.startsWith('#') && currentExtInf && /^https?:\/\//i.test(line)) {
+        processM3UEntry(currentExtInf, line, idx, sourceId, playlistName, state);
         currentExtInf = null;
       }
     }
-    onProgress?.(Math.min(100, Math.round((end / total) * 100)), {
-      channels: state.channels.length,
-      movies: state.movies.length,
-      series: state.seriesMap.size,
-    });
-    if (end < lines.length) {
-      await yieldToMainThread();
+
+    linesInSlice++;
+    if (linesInSlice >= batchSize || (linesInSlice >= 64 && nowFn() - sliceStart >= 14)) {
+      linesInSlice = 0;
+      const now = nowFn();
+      if (onProgress && now - lastProgressReport >= 120) {
+        lastProgressReport = now;
+        onProgress(Math.min(99, Math.round((pos / totalLen) * 100)), {
+          channels: state.channels.length,
+          movies: state.movies.length,
+          series: state.seriesMap.size,
+        });
+      }
+      if (pos < content.length) {
+        await yieldToMainThread();
+        sliceStart = nowFn();
+      }
     }
   }
 

@@ -38,6 +38,12 @@ import {
   isPinEnabled,
   verifyStoredPin,
 } from '../services/pinLockService';
+import {
+  formatSanitizedDiagnosticsLog,
+  runFullConnectionDiagnostics,
+  type FullDiagnosticsReport,
+} from '../services/diagnosticsService';
+import type { PerformanceMode } from '../types/media';
 import type { PlatformOverride } from '../utils/platformDetector';
 
 interface SecurityDiagnosticsPanelProps {
@@ -54,6 +60,7 @@ export const SecurityDiagnosticsPanel: React.FC<SecurityDiagnosticsPanelProps> =
   const {
     state,
     discoverEngine,
+    updateSettings,
     exportConfigJson,
     exportSafeLayoutJson,
     importConfigJson,
@@ -101,15 +108,51 @@ export const SecurityDiagnosticsPanel: React.FC<SecurityDiagnosticsPanelProps> =
   const [importPass, setImportPass] = useState('');
   const [backupBusy, setBackupBusy] = useState(false);
 
-  // Live Edge Functions health traffic light
+  // Live Edge Functions health traffic light + Full Connections Diagnostics
   const [edgeHealth, setEdgeHealth] = useState<EdgeFunctionHealthResult[] | null>(null);
   const [edgeChecking, setEdgeChecking] = useState(false);
+  const [fullDiagReport, setFullDiagReport] = useState<FullDiagnosticsReport | null>(null);
+  const [fullDiagBusy, setFullDiagBusy] = useState(false);
 
   const handleCheckEdgeFunctions = async () => {
     setEdgeChecking(true);
     const res = await checkAllEdgeFunctionsHealth();
     setEdgeHealth(res);
     setEdgeChecking(false);
+  };
+
+  const handleRunFullDiagnostics = async () => {
+    setFullDiagBusy(true);
+    try {
+      const report = await runFullConnectionDiagnostics({
+        sources: state.sources,
+        customMedia: state.customMedia,
+        customChannels: state.customChannels,
+        epgCount: state.customEpg.length,
+        tmdbApiKey: state.settings.tmdbApiKey,
+        hasPlexAccount: Boolean(state.plexAccount?.authToken),
+      });
+      setFullDiagReport(report);
+      onShowMessage(
+        'ok',
+        `Comprobación completada: ${report.summary.ok} operativos · ${report.summary.warnings} avisos · ${report.summary.errors} errores.`
+      );
+    } finally {
+      setFullDiagBusy(false);
+    }
+  };
+
+  const handleExportSanitizedLog = () => {
+    if (!fullDiagReport) return;
+    const text = formatSanitizedDiagnosticsLog(fullDiagReport);
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `omnistream-diagnostico-sanitizado-${new Date().toISOString().slice(0, 10)}.txt`;
+    a.click();
+    URL.revokeObjectURL(url);
+    onShowMessage('ok', 'Registro de diagnóstico sanitizado (sin tokens ni contraseñas) exportado.');
   };
 
   const handleConfigureE2ee = async (e: React.FormEvent) => {
@@ -464,6 +507,39 @@ export const SecurityDiagnosticsPanel: React.FC<SecurityDiagnosticsPanelProps> =
             );
           })}
         </div>
+
+        {/* Performance Mode & Mobile Data Saver */}
+        <div className="pt-3 border-t border-white/[0.06] grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div>
+            <label htmlFor="performance-mode-select" className="block text-xs text-slate-400 mb-1.5">
+              Modo rendimiento (equipos modestos / TV)
+            </label>
+            <select
+              id="performance-mode-select"
+              value={state.settings.performanceMode || 'auto'}
+              onChange={(e) => updateSettings({ performanceMode: e.target.value as PerformanceMode })}
+              className="w-full bg-[#090B10] border border-white/10 rounded-lg px-3 py-2 text-xs text-white"
+            >
+              <option value="auto">Automático</option>
+              <option value="normal">Normal (animaciones completas)</option>
+              <option value="performance">Rendimiento (reduce animaciones y efectos)</option>
+            </select>
+          </div>
+          <label className="flex items-start justify-between gap-3 p-3 rounded-xl bg-[#090B10] border border-white/[0.08] cursor-pointer">
+            <div>
+              <div className="text-xs font-semibold text-white">Ahorro de datos móviles</div>
+              <div className="text-[11px] text-slate-400 mt-0.5">
+                Prioriza menor consumo de datos y descargas ligeras en red móvil.
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={Boolean(state.settings.mobileDataSaver)}
+              onChange={(e) => updateSettings({ mobileDataSaver: e.target.checked })}
+              className="mt-0.5 w-4 h-4 accent-sky-400 shrink-0 cursor-pointer"
+            />
+          </label>
+        </div>
       </div>
 
       {/* 3. Parental & Settings 4-Digit PIN Lock */}
@@ -540,19 +616,94 @@ export const SecurityDiagnosticsPanel: React.FC<SecurityDiagnosticsPanelProps> =
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-display text-sm font-bold text-white flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-emerald-400" />
-            <span>Diagnóstico y Seguridad en tiempo real</span>
+            <span>Diagnóstico real de conexiones y Seguridad</span>
           </h3>
-          <button
-            type="button"
-            data-testid="diag-check-edge-btn"
-            disabled={edgeChecking}
-            onClick={() => void handleCheckEdgeFunctions()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/30 text-xs font-semibold text-sky-200 cursor-pointer disabled:opacity-50"
-          >
-            {edgeChecking ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-            <span>Verificar Edge Functions</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="diag-check-all-connections-btn"
+              disabled={fullDiagBusy}
+              onClick={() => void handleRunFullDiagnostics()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-xs font-semibold text-emerald-200 cursor-pointer disabled:opacity-50"
+            >
+              {fullDiagBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Activity className="w-3.5 h-3.5" />}
+              <span>Comprobar todas las conexiones</span>
+            </button>
+            {fullDiagReport && (
+              <button
+                type="button"
+                onClick={handleExportSanitizedLog}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] border border-white/10 text-xs font-semibold text-white cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Exportar log sin credenciales</span>
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="diag-check-edge-btn"
+              disabled={edgeChecking}
+              onClick={() => void handleCheckEdgeFunctions()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/30 text-xs font-semibold text-sky-200 cursor-pointer disabled:opacity-50"
+            >
+              {edgeChecking ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+              <span>Verificar Edge Functions</span>
+            </button>
+          </div>
         </div>
+
+        {/* Full Real Connections Diagnostics Results */}
+        {fullDiagReport && (
+          <div className="space-y-2.5 pt-2 border-t border-white/[0.07]" data-testid="full-diagnostics-results">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-emerald-200">
+                {fullDiagReport.summary.ok} operativos · {fullDiagReport.summary.warnings} avisos ·{' '}
+                {fullDiagReport.summary.errors} errores
+              </span>
+              <span className="font-mono text-[11px] text-slate-400">
+                {new Date(fullDiagReport.generatedAt).toLocaleTimeString('es-ES')}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {fullDiagReport.items.map((chk) => {
+                const isOk = chk.status === 'Operativo';
+                const isWarn =
+                  chk.status === 'Conectado con limitaciones' ||
+                  chk.status === 'Sin contenido' ||
+                  chk.status === 'Requiere autenticación' ||
+                  chk.status === 'Pendiente de comprobación';
+                return (
+                  <div
+                    key={chk.id}
+                    className="p-3 rounded-xl bg-[#090B10] border border-white/[0.08] space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-white truncate">{chk.name}</span>
+                      <span
+                        className={`text-[10px] font-semibold px-2 py-0.5 rounded shrink-0 ${
+                          isOk
+                            ? 'bg-emerald-500/15 text-emerald-300'
+                            : isWarn
+                            ? 'bg-amber-500/15 text-amber-200'
+                            : 'bg-rose-500/15 text-rose-200'
+                        }`}
+                      >
+                        {chk.status}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-300 leading-snug">{chk.detail}</div>
+                    {chk.recommendation && (
+                      <div className="text-[10px] text-sky-300">{chk.recommendation}</div>
+                    )}
+                    {chk.latencyMs !== undefined && (
+                      <div className="text-[10px] font-mono text-slate-500">Latencia: {chk.latencyMs} ms</div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
           <div className="p-3 rounded-xl bg-[#090B10] border border-white/[0.08]">

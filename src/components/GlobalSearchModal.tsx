@@ -1,9 +1,22 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Film, Loader2, Radio, Search, Tv, X } from 'lucide-react';
+import {
+  ArrowDownUp,
+  Clock,
+  Film,
+  Loader2,
+  Mic,
+  MicOff,
+  Radio,
+  Search,
+  Trash2,
+  Tv,
+  X,
+} from 'lucide-react';
 import { useMediaStore } from '../context/MediaStore';
 import { searchRealCatalog } from '../services/catalogService';
+import { levenshteinSimilarity, normalizeMediaTitle } from '../services/mediaMatchingEngine';
+import { classifyCastilianLanguage } from '../services/playbackDecisionEngine';
 import type { LiveChannel, MediaItem } from '../types/media';
-import { formatSourceCornerBadge, getReleaseState } from '../utils/qualityRanker';
 import { SearchSectionSkeleton } from './CatalogSkeletons';
 import { ChannelLogo, MediaArtwork } from './MediaArtwork';
 
@@ -11,6 +24,67 @@ interface GlobalSearchModalProps {
   onClose: () => void;
   onSelectMedia: (item: MediaItem) => void;
   onSelectChannel: (channel: LiveChannel) => void;
+}
+
+type TypeFilter = 'all' | 'movies' | 'series' | 'documentary' | 'tv';
+type ProviderFilter = 'all' | 'plex' | 'iptv' | 'stremio';
+type QualityFilter = 'all' | '4k' | '1080p';
+type WatchedFilter = 'all' | 'unwatched' | 'watched';
+type SortOption = 'relevance' | 'rating' | 'year_desc' | 'recent' | 'alpha';
+
+type SpeechRecognitionCtor = new () => {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+};
+
+function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionCtor;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
+  };
+  return w.SpeechRecognition || w.webkitSpeechRecognition || null;
+}
+
+function scoreTextMatch(queryNorm: string, candidates: string[]): number {
+  if (!queryNorm) return 1;
+  let best = 0;
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const norm = normalizeMediaTitle(raw).canonicalKey;
+    if (!norm) continue;
+    if (norm === queryNorm) return 100;
+    if (norm.startsWith(queryNorm)) {
+      best = Math.max(best, 92);
+      continue;
+    }
+    if (norm.includes(queryNorm)) {
+      best = Math.max(best, 80);
+      continue;
+    }
+    if (queryNorm.length >= 4) {
+      const sim = levenshteinSimilarity(queryNorm, norm);
+      if (sim >= 0.72) {
+        best = Math.max(best, Math.round(sim * 75));
+      } else {
+        // Check word-by-word fuzzy match for typo tolerance in longer titles
+        const words = norm.split(' ');
+        for (const w of words) {
+          if (w.length >= 4 && levenshteinSimilarity(queryNorm, w) >= 0.78) {
+            best = Math.max(best, 62);
+            break;
+          }
+        }
+      }
+    }
+  }
+  return best;
 }
 
 export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
@@ -26,14 +100,28 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
     liveChannels,
     epgPrograms,
     matchItemSources,
+    decidePlaybackForMedia,
     registerCatalogItem,
+    addSearchHistory,
+    clearSearchHistory,
   } = useMediaStore();
 
   const [query, setQuery] = useState('');
+  const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
+  const [providerFilter, setProviderFilter] = useState<ProviderFilter>('all');
+  const [qualityFilter, setQualityFilter] = useState<QualityFilter>('all');
+  const [watchedFilter, setWatchedFilter] = useState<WatchedFilter>('all');
+  const [onlyAvailable, setOnlyAvailable] = useState(false);
+  const [onlyCastilian, setOnlyCastilian] = useState(false);
+  const [sortBy, setSortBy] = useState<SortOption>('relevance');
   const [remoteMovies, setRemoteMovies] = useState<MediaItem[]>([]);
   const [remoteSeries, setRemoteSeries] = useState<MediaItem[]>([]);
   const [searchingRemote, setSearchingRemote] = useState(false);
+  const [listeningVoice, setListeningVoice] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const recognitionRef = useRef<InstanceType<SpeechRecognitionCtor> | null>(null);
+
+  const voiceSupported = useMemo(() => Boolean(getSpeechRecognitionCtor()), []);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -41,13 +129,55 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
+    };
   }, [onClose]);
 
-  const trimmed = query.trim();
-  const trimmedLower = trimmed.toLowerCase();
+  const handleToggleVoice = () => {
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) return;
+    if (listeningVoice) {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      setListeningVoice(false);
+      return;
+    }
+    try {
+      const rec = new Ctor();
+      rec.lang = 'es-ES';
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      rec.onresult = (ev) => {
+        const transcript = ev.results?.[0]?.[0]?.transcript?.trim();
+        if (transcript) {
+          setQuery(transcript);
+          addSearchHistory(transcript);
+        }
+      };
+      rec.onerror = () => setListeningVoice(false);
+      rec.onend = () => setListeningVoice(false);
+      recognitionRef.current = rec;
+      setListeningVoice(true);
+      rec.start();
+    } catch {
+      setListeningVoice(false);
+    }
+  };
 
-  // Debounced live real catalog search against TMDB / Cinemeta
+  const trimmed = query.trim();
+  const queryNorm = useMemo(() => normalizeMediaTitle(trimmed).canonicalKey, [trimmed]);
+  const watchedSet = useMemo(() => new Set(activeProfile.watchedMediaIds), [activeProfile.watchedMediaIds]);
+
+  // Progressive remote search (never delays instant local results)
   useEffect(() => {
     if (trimmed.length < 2) {
       setRemoteMovies([]);
@@ -86,7 +216,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
       } finally {
         if (!cancelled) setSearchingRemote(false);
       }
-    }, 260);
+    }, 240);
 
     return () => {
       cancelled = true;
@@ -101,67 +231,165 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
     matchItemSources,
   ]);
 
-  const mergeUnique = (local: MediaItem[], remote: MediaItem[], limit = 8): MediaItem[] => {
-    const map = new Map<string, MediaItem>();
-    for (const item of [...local, ...remote]) {
+  const matchesMediaFilters = (item: MediaItem): boolean => {
+    if (typeFilter === 'tv') return false;
+    if (typeFilter === 'movies' && item.kind !== 'movie') return false;
+    if (typeFilter === 'series' && item.kind !== 'series') return false;
+    if (typeFilter === 'documentary' && !item.genres.some((g) => /documental|documentary/i.test(g))) {
+      return false;
+    }
+    if (providerFilter === 'plex' && !item.sources.some((s) => s.sourceType === 'plex')) return false;
+    if (
+      providerFilter === 'iptv' &&
+      !item.sources.some((s) => s.sourceType === 'iptv') &&
+      !item.xtreamSeriesMeta
+    ) {
+      return false;
+    }
+    if (providerFilter === 'stremio' && !item.sources.some((s) => s.sourceType === 'stremio')) {
+      return false;
+    }
+    if (qualityFilter === '4k' && !item.sources.some((s) => /4k/i.test(s.quality))) return false;
+    if (qualityFilter === '1080p' && !item.sources.some((s) => /1080p/i.test(s.quality))) return false;
+    if (onlyAvailable && item.sources.length === 0 && !item.xtreamSeriesMeta) return false;
+    if (onlyCastilian) {
+      const catSet = new Set(state.settings.castilianIptvCategories || []);
+      const hasEs = item.sources.some((s) =>
+        classifyCastilianLanguage(s, {
+          itemTitle: item.title,
+          iptvGroup: item.iptvGroup,
+          castilianCategorySet: catSet,
+        }).isConfirmedCastilian
+      );
+      if (!hasEs) return false;
+    }
+    const isWatched = watchedSet.has(item.id);
+    if (watchedFilter === 'watched' && !isWatched) return false;
+    if (watchedFilter === 'unwatched' && isWatched) return false;
+    return true;
+  };
+
+  const sortScoredList = (list: Array<{ item: MediaItem; score: number }>): MediaItem[] => {
+    const copy = [...list];
+    copy.sort((a, b) => {
+      if (sortBy === 'rating') return b.item.rating - a.item.rating || b.score - a.score;
+      if (sortBy === 'year_desc') return b.item.year - a.item.year || b.score - a.score;
+      if (sortBy === 'recent') return (b.item.addedAt || 0) - (a.item.addedAt || 0) || b.score - a.score;
+      if (sortBy === 'alpha') return a.item.title.localeCompare(b.item.title, 'es');
+      return b.score - a.score || b.item.rating - a.item.rating;
+    });
+    return copy.map((x) => x.item);
+  };
+
+  const searchAndSortMedia = (localPool: MediaItem[], remotePool: MediaItem[], limit = 12): MediaItem[] => {
+    const map = new Map<string, { item: MediaItem; score: number }>();
+    const combined = [...localPool, ...remotePool];
+    for (const item of combined) {
+      if (!matchesMediaFilters(item)) continue;
+      const score = queryNorm
+        ? scoreTextMatch(queryNorm, [
+            item.title,
+            item.originalTitle || '',
+            ...(item.alternativeTitles || []),
+            item.director || '',
+            ...item.cast,
+            ...item.genres,
+          ])
+        : 10 + (item.sources.length > 0 ? 5 : 0);
+      if (queryNorm && score === 0) continue;
       const key = item.imdbId || (item.tmdbId ? `tmdb-${item.tmdbId}` : item.id);
-      if (!map.has(key)) {
-        map.set(key, item);
+      const prev = map.get(key);
+      if (!prev || score > prev.score) {
+        map.set(key, { item, score });
       }
     }
-    return Array.from(map.values()).slice(0, limit);
+    return sortScoredList(Array.from(map.values())).slice(0, limit);
   };
 
   const matchedMovies = useMemo(() => {
-    if (!trimmedLower) return movies.slice(0, 4);
-    const local = movies.filter((m) =>
-      `${m.title} ${m.originalTitle || ''} ${m.genres.join(' ')} ${m.cast.join(' ')}`
-        .toLowerCase()
-        .includes(trimmedLower)
-    );
-    return mergeUnique(local, remoteMovies, 8);
-  }, [movies, remoteMovies, trimmedLower]);
+    if (typeFilter === 'series' || typeFilter === 'tv') return [];
+    return searchAndSortMedia(movies, remoteMovies, queryNorm ? 12 : 6);
+  }, [
+    movies,
+    remoteMovies,
+    queryNorm,
+    typeFilter,
+    providerFilter,
+    qualityFilter,
+    watchedFilter,
+    onlyAvailable,
+    onlyCastilian,
+    sortBy,
+  ]);
 
   const matchedSeries = useMemo(() => {
-    if (!trimmedLower) return series.slice(0, 4);
-    const local = series.filter((m) =>
-      `${m.title} ${m.originalTitle || ''} ${m.genres.join(' ')} ${m.cast.join(' ')}`
-        .toLowerCase()
-        .includes(trimmedLower)
-    );
-    return mergeUnique(local, remoteSeries, 8);
-  }, [series, remoteSeries, trimmedLower]);
+    if (typeFilter === 'movies' || typeFilter === 'tv') return [];
+    return searchAndSortMedia(series, remoteSeries, queryNorm ? 12 : 6);
+  }, [
+    series,
+    remoteSeries,
+    queryNorm,
+    typeFilter,
+    providerFilter,
+    qualityFilter,
+    watchedFilter,
+    onlyAvailable,
+    onlyCastilian,
+    sortBy,
+  ]);
 
   const matchedChannels = useMemo(() => {
+    if (
+      typeFilter === 'movies' ||
+      typeFilter === 'series' ||
+      typeFilter === 'documentary' ||
+      providerFilter === 'plex' ||
+      providerFilter === 'stremio'
+    ) {
+      return [];
+    }
     const now = Date.now();
-    if (!trimmedLower) return liveChannels.slice(0, 4);
-    return liveChannels
-      .filter((ch) => {
-        const currentProg = epgPrograms.find(
-          (p) => (p.channelId === ch.id || p.channelId === ch.epgId) && p.startTime <= now && p.endTime > now
+    const base = liveChannels.filter((ch) => {
+      if (qualityFilter === '4k' && !/4k/i.test(ch.quality)) return false;
+      if (qualityFilter === '1080p' && !/1080p/i.test(ch.quality)) return false;
+      return true;
+    });
+    if (!queryNorm) return base.slice(0, 6);
+    const scored = base
+      .map((ch) => {
+        const progs = epgPrograms.filter(
+          (p) => (p.channelId === ch.id || p.channelId === ch.epgId) && p.endTime > now
         );
-        return `${ch.effectiveName} ${ch.effectiveGroup} ${ch.effectiveNumber} ${currentProg?.title || ''}`
-          .toLowerCase()
-          .includes(trimmedLower);
+        const currentProg = progs.find((p) => p.startTime <= now && p.endTime > now);
+        const score = scoreTextMatch(queryNorm, [
+          ch.effectiveName,
+          ch.effectiveGroup,
+          String(ch.effectiveNumber),
+          currentProg?.title || '',
+          ...progs.slice(0, 3).map((p) => p.title),
+        ]);
+        return { ch, score, currentProg };
       })
-      .slice(0, 6);
-  }, [liveChannels, epgPrograms, trimmedLower]);
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score);
+    return scored.slice(0, 10).map((x) => x.ch);
+  }, [liveChannels, epgPrograms, queryNorm, typeFilter, providerFilter, qualityFilter]);
 
   const renderMediaRowItem = (item: MediaItem) => {
-    const bestSrc = item.sources[0];
-    const rel = getReleaseState(item.releaseDate);
+    const decision = decidePlaybackForMedia(item);
     return (
       <button
         key={`${item.kind}-${item.id}`}
         type="button"
         onClick={() => {
+          if (trimmed.length >= 2) addSearchHistory(trimmed);
           registerCatalogItem(item);
           onClose();
           onSelectMedia(item);
         }}
         className="flex items-center gap-3 p-2 rounded-xl hover:bg-white/[0.07] text-left transition-colors cursor-pointer"
       >
-        <div className="w-11 aspect-[2/3] rounded-md overflow-hidden shrink-0 bg-[#090B10]">
+        <div className="w-11 aspect-[2/3] rounded-md overflow-hidden shrink-0 bg-[#07080B]">
           <MediaArtwork
             src={item.poster}
             alt={item.title}
@@ -174,22 +402,20 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
         <div className="min-w-0 flex-1">
           <div className="text-sm font-semibold text-white truncate">{item.title}</div>
           <div className="text-xs text-slate-400 flex flex-wrap items-center gap-1.5 mt-0.5">
-            <span className="font-mono tabular-nums">{item.year}</span>
+            {item.year > 1900 && <span className="font-mono tabular-nums">{item.year}</span>}
             {item.rating > 0 && (
               <>
                 <span>·</span>
                 <span className="text-amber-400 font-mono tabular-nums">★ {item.rating.toFixed(1)}</span>
               </>
             )}
-            {rel.isUpcoming && rel.countdownPill && (
-              <span className="px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-300 font-mono text-[10px] font-semibold">
-                {rel.countdownPill}
-              </span>
-            )}
-            {bestSrc && (
-              <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 font-mono text-[10px] font-semibold">
-                {formatSourceCornerBadge(bestSrc)}
-              </span>
+            {decision.recommended && (
+              <>
+                <span>·</span>
+                <span className="text-slate-200 font-medium truncate">
+                  {decision.recommendationText.replace(' · Recomendada', '')}
+                </span>
+              </>
             )}
           </div>
         </div>
@@ -197,20 +423,23 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
     );
   };
 
+  const searchHistory = state.searchHistory || [];
+
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Buscador global"
-      className="fixed inset-0 z-50 flex items-start justify-center pt-14 sm:pt-20 px-4 bg-black/80 backdrop-blur-md"
+      aria-label="Buscador universal"
+      className="fixed inset-0 z-50 flex items-start justify-center pt-6 sm:pt-12 px-4 bg-black/82 backdrop-blur-md"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-3xl rounded-2xl bg-[#121620] border border-white/15 shadow-2xl overflow-hidden">
+      <div className="w-full max-w-3xl rounded-2xl bg-[#101218] border border-white/15 shadow-2xl overflow-hidden">
+        {/* Search Input + Optional Voice Search */}
         <div className="flex items-center gap-3 px-4 py-3.5 border-b border-white/[0.08]">
           {searchingRemote ? (
-            <Loader2 className="w-5 h-5 text-sky-400 animate-spin shrink-0" />
+            <Loader2 className="w-5 h-5 text-amber-400 animate-spin shrink-0" />
           ) : (
             <Search className="w-5 h-5 text-slate-400 shrink-0" />
           )}
@@ -219,10 +448,30 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Buscar películas, series reales, canales TV o programas EPG..."
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && trimmed.length >= 2) {
+                addSearchHistory(trimmed);
+              }
+            }}
+            placeholder="Buscar títulos, actores, directores, géneros, canales o EPG..."
             aria-label="Buscar en todo el catálogo"
             className="flex-1 bg-transparent text-sm sm:text-base text-white placeholder:text-slate-500 focus:outline-none"
           />
+          {voiceSupported && (
+            <button
+              type="button"
+              onClick={handleToggleVoice}
+              title={listeningVoice ? 'Detener dictado' : 'Buscar por voz (Castellano)'}
+              aria-label="Buscar por voz"
+              className={`p-2 rounded-lg transition-colors cursor-pointer ${
+                listeningVoice
+                  ? 'bg-rose-500/20 text-rose-300 border border-rose-400/40'
+                  : 'text-slate-400 hover:text-white hover:bg-white/10'
+              }`}
+            >
+              {listeningVoice ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+            </button>
+          )}
           <button
             type="button"
             onClick={onClose}
@@ -233,77 +482,227 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
           </button>
         </div>
 
-        <div className="max-h-[70vh] overflow-y-auto p-4 space-y-5">
-          {/* Section 1: Películas */}
-          <div>
-            <div className="text-xs font-semibold text-slate-400 mb-2.5 flex items-center gap-1.5">
-              <Film className="w-3.5 h-3.5 text-sky-400" />
-              <span>{trimmed ? `Películas (${matchedMovies.length})` : 'Películas destacadas'}</span>
-            </div>
-            {searchingRemote && matchedMovies.length === 0 ? (
-              <SearchSectionSkeleton />
-            ) : matchedMovies.length === 0 ? (
-              <div className="text-xs text-slate-500 py-1.5">No se encontraron películas.</div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {matchedMovies.map(renderMediaRowItem)}
-              </div>
-            )}
+        {/* Recent Search History */}
+        {!trimmed && searchHistory.length > 0 && (
+          <div className="px-4 py-2 border-b border-white/[0.06] flex items-center gap-2 overflow-x-auto no-scrollbar">
+            <Clock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+            {searchHistory.map((term) => (
+              <button
+                key={term}
+                type="button"
+                onClick={() => setQuery(term)}
+                className="px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/12 text-xs text-slate-300 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {term}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={clearSearchHistory}
+              title="Limpiar historial"
+              className="ml-auto inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] text-slate-400 hover:text-rose-300 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Trash2 className="w-3 h-3" />
+              <span>Limpiar</span>
+            </button>
+          </div>
+        )}
+
+        {/* Combinable Multi-Filters & Sort */}
+        <div className="px-4 py-2.5 border-b border-white/[0.06] space-y-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                ['all', 'Todo'],
+                ['movies', 'Películas'],
+                ['series', 'Series'],
+                ['documentary', 'Documentales'],
+                ['tv', 'Televisión'],
+              ] as Array<[TypeFilter, string]>
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setTypeFilter(id)}
+                className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  typeFilter === id
+                    ? 'bg-white text-[#07080B]'
+                    : 'bg-white/[0.06] text-slate-300 hover:bg-white/12 hover:text-white'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+
+            <span className="h-4 w-px bg-white/10 mx-1" aria-hidden="true" />
+
+            {(
+              [
+                ['all', 'Todos prov.'],
+                ['plex', 'Plex'],
+                ['iptv', 'IPTV'],
+                ['stremio', 'Stremio'],
+              ] as Array<[ProviderFilter, string]>
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setProviderFilter(id)}
+                className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                  providerFilter === id
+                    ? 'bg-sky-400/20 text-sky-200 border border-sky-400/40'
+                    : 'bg-white/[0.05] text-slate-300 hover:bg-white/10'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
           </div>
 
-          {/* Section 2: Series */}
-          <div className="pt-3 border-t border-white/[0.08]">
-            <div className="text-xs font-semibold text-slate-400 mb-2.5 flex items-center gap-1.5">
-              <Tv className="w-3.5 h-3.5 text-amber-400" />
-              <span>{trimmed ? `Series (${matchedSeries.length})` : 'Series destacadas'}</span>
-            </div>
-            {searchingRemote && matchedSeries.length === 0 ? (
-              <SearchSectionSkeleton />
-            ) : matchedSeries.length === 0 ? (
-              <div className="text-xs text-slate-500 py-1.5">No se encontraron series.</div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {matchedSeries.map(renderMediaRowItem)}
-              </div>
-            )}
-          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <select
+              aria-label="Filtrar por resolución"
+              value={qualityFilter}
+              onChange={(e) => setQualityFilter(e.target.value as QualityFilter)}
+              className="px-2.5 py-1 rounded-lg bg-white/[0.06] border border-white/10 text-slate-200 text-xs focus:outline-none cursor-pointer"
+            >
+              <option value="all" className="bg-[#101218]">Resolución: Todas</option>
+              <option value="4k" className="bg-[#101218]">Solo 4K</option>
+              <option value="1080p" className="bg-[#101218]">Solo 1080p</option>
+            </select>
 
-          {/* Section 3: Canales TV */}
-          <div className="pt-3 border-t border-white/[0.08]">
-            <div className="text-xs font-semibold text-slate-400 mb-2.5 flex items-center gap-1.5">
-              <Radio className="w-3.5 h-3.5 text-emerald-400" />
-              <span>{trimmed ? `Canales TV (${matchedChannels.length})` : 'Canales TV en directo'}</span>
+            <select
+              aria-label="Filtrar por estado de visionado"
+              value={watchedFilter}
+              onChange={(e) => setWatchedFilter(e.target.value as WatchedFilter)}
+              className="px-2.5 py-1 rounded-lg bg-white/[0.06] border border-white/10 text-slate-200 text-xs focus:outline-none cursor-pointer"
+            >
+              <option value="all" className="bg-[#101218]">Estado: Todos</option>
+              <option value="unwatched" className="bg-[#101218]">Pendientes</option>
+              <option value="watched" className="bg-[#101218]">Vistos</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={() => setOnlyCastilian((v) => !v)}
+              className={`px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer ${
+                onlyCastilian
+                  ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'
+                  : 'bg-white/[0.05] text-slate-300 hover:bg-white/10'
+              }`}
+            >
+              Castellano
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setOnlyAvailable((v) => !v)}
+              className={`px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer ${
+                onlyAvailable
+                  ? 'bg-amber-500/20 text-amber-200 border border-amber-400/40'
+                  : 'bg-white/[0.05] text-slate-300 hover:bg-white/10'
+              }`}
+            >
+              Disponibles
+            </button>
+
+            <div className="ml-auto inline-flex items-center gap-1.5 text-slate-400">
+              <ArrowDownUp className="w-3.5 h-3.5" />
+              <select
+                aria-label="Ordenar resultados"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as SortOption)}
+                className="px-2.5 py-1 rounded-lg bg-white/[0.06] border border-white/10 text-slate-200 text-xs focus:outline-none cursor-pointer"
+              >
+                <option value="relevance" className="bg-[#101218]">Relevancia</option>
+                <option value="rating" className="bg-[#101218]">Mejor valoración</option>
+                <option value="year_desc" className="bg-[#101218]">Año de estreno</option>
+                <option value="recent" className="bg-[#101218]">Añadidos recientemente</option>
+                <option value="alpha" className="bg-[#101218]">Orden alfabético</option>
+              </select>
             </div>
-            {matchedChannels.length === 0 ? (
-              <div className="text-xs text-slate-500 py-1.5">No se encontraron canales en directo.</div>
-            ) : (
-              <div className="space-y-1.5">
-                {matchedChannels.map((ch) => (
-                  <button
-                    key={ch.id}
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onSelectChannel(ch);
-                    }}
-                    className="w-full flex items-center justify-between gap-3 p-2.5 rounded-xl hover:bg-white/[0.07] text-left transition-colors cursor-pointer"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <ChannelLogo name={ch.effectiveName} logo={ch.logo} color={ch.logoColor} size="sm" />
-                      <div className="min-w-0">
-                        <div className="text-sm font-semibold text-white truncate">
-                          <span className="font-mono text-xs text-slate-400 mr-1.5">{ch.effectiveNumber}</span>
-                          {ch.effectiveName}
+          </div>
+        </div>
+
+        <div className="max-h-[62vh] overflow-y-auto p-4 space-y-5">
+          {typeFilter !== 'series' && typeFilter !== 'tv' && (
+            <div>
+              <div className="text-xs font-semibold text-slate-400 mb-2.5 flex items-center gap-1.5">
+                <Film className="w-3.5 h-3.5 text-slate-300" />
+                <span>{trimmed ? `Películas (${matchedMovies.length})` : 'Películas'}</span>
+              </div>
+              {searchingRemote && matchedMovies.length === 0 ? (
+                <SearchSectionSkeleton />
+              ) : matchedMovies.length === 0 ? (
+                <div className="text-xs text-slate-500 py-1.5">No se encontraron películas con estos filtros.</div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {matchedMovies.map(renderMediaRowItem)}
+                </div>
+              )}
+            </div>
+          )}
+
+          {typeFilter !== 'movies' && typeFilter !== 'tv' && (
+            <div className="pt-3 border-t border-white/[0.08]">
+              <div className="text-xs font-semibold text-slate-400 mb-2.5 flex items-center gap-1.5">
+                <Tv className="w-3.5 h-3.5 text-slate-300" />
+                <span>{trimmed ? `Series (${matchedSeries.length})` : 'Series'}</span>
+              </div>
+              {searchingRemote && matchedSeries.length === 0 ? (
+                <SearchSectionSkeleton />
+              ) : matchedSeries.length === 0 ? (
+                <div className="text-xs text-slate-500 py-1.5">No se encontraron series con estos filtros.</div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {matchedSeries.map(renderMediaRowItem)}
+                </div>
+              )}
+            </div>
+          )}
+
+          {typeFilter !== 'movies' &&
+            typeFilter !== 'series' &&
+            typeFilter !== 'documentary' &&
+            providerFilter !== 'plex' &&
+            providerFilter !== 'stremio' && (
+              <div className="pt-3 border-t border-white/[0.08]">
+                <div className="text-xs font-semibold text-slate-400 mb-2.5 flex items-center gap-1.5">
+                  <Radio className="w-3.5 h-3.5 text-amber-400" />
+                  <span>{trimmed ? `Televisión y EPG (${matchedChannels.length})` : 'Canales en directo'}</span>
+                </div>
+                {matchedChannels.length === 0 ? (
+                  <div className="text-xs text-slate-500 py-1.5">No se encontraron canales en directo.</div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {matchedChannels.map((ch) => (
+                      <button
+                        key={ch.id}
+                        type="button"
+                        onClick={() => {
+                          if (trimmed.length >= 2) addSearchHistory(trimmed);
+                          onClose();
+                          onSelectChannel(ch);
+                        }}
+                        className="w-full flex items-center justify-between gap-3 p-2.5 rounded-xl hover:bg-white/[0.07] text-left transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <ChannelLogo name={ch.effectiveName} logo={ch.logo} color={ch.logoColor} size="sm" />
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold text-white truncate">
+                              <span className="font-mono text-xs text-amber-400 mr-1.5">{ch.effectiveNumber}</span>
+                              {ch.effectiveName}
+                            </div>
+                            <div className="text-xs text-slate-400">{ch.effectiveGroup}</div>
+                          </div>
                         </div>
-                        <div className="text-xs text-slate-400">{ch.effectiveGroup}</div>
-                      </div>
-                    </div>
-                    <span className="font-mono text-xs text-sky-300 shrink-0">{ch.quality}</span>
-                  </button>
-                ))}
+                        <span className="font-mono text-xs text-slate-300 shrink-0">{ch.quality}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
-          </div>
         </div>
       </div>
     </div>

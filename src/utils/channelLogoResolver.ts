@@ -879,16 +879,32 @@ export function cleanChannelNameForLogo(rawName: string): string {
     .toLowerCase();
 }
 
-function findChannelBrandMeta(channelName: string): ChannelBrandMeta | null {
-  const cleaned = cleanChannelNameForLogo(channelName);
-  if (!cleaned) return null;
+const BRAND_META_CACHE = new Map<string, ChannelBrandMeta | null>();
+const MAX_BRAND_CACHE_SIZE = 4000;
 
-  for (const entry of CHANNEL_CATALOG) {
-    if (entry.patterns.some((re) => re.test(cleaned))) {
-      return entry.meta;
+function findChannelBrandMeta(channelName: string): ChannelBrandMeta | null {
+  if (!channelName) return null;
+  if (BRAND_META_CACHE.has(channelName)) {
+    return BRAND_META_CACHE.get(channelName) ?? null;
+  }
+
+  const cleaned = cleanChannelNameForLogo(channelName);
+  let matched: ChannelBrandMeta | null = null;
+  if (cleaned) {
+    for (let i = 0; i < CHANNEL_CATALOG.length; i++) {
+      const entry = CHANNEL_CATALOG[i];
+      if (entry.patterns.some((re) => re.test(cleaned))) {
+        matched = entry.meta;
+        break;
+      }
     }
   }
-  return null;
+
+  if (BRAND_META_CACHE.size >= MAX_BRAND_CACHE_SIZE) {
+    BRAND_META_CACHE.clear();
+  }
+  BRAND_META_CACHE.set(channelName, matched);
+  return matched;
 }
 
 function isUsableImageUrl(url?: string): boolean {

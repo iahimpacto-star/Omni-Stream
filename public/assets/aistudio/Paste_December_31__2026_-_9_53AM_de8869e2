@@ -1,0 +1,1141 @@
+Continúa trabajando sobre la aplicación multimedia actual, teniendo en cuenta que ya se ha ejecutado el PROMPT MAESTRO DEFINITIVO anterior.
+
+Este nuevo prompt es COMPLEMENTARIO.
+
+No sustituye las instrucciones anteriores.
+No reconstruyas la aplicación desde cero.
+No repitas funcionalidades correctamente implementadas.
+
+Tu objetivo es revisar, completar, mejorar y optimizar aquellos aspectos que hayan quedado pendientes o insuficientemente desarrollados.
+
+Antes de comenzar, revisa PROJECT_STATUS.md, los archivos actuales, las dependencias, la arquitectura y las funcionalidades existentes.
+
+Comprueba el funcionamiento real antes de modificar cualquier componente.
+
+Mantén obligatoriamente:
+
+- Android TV, Google TV y Android móvil.
+- Interfaz de películas y series basada en Nuvio.
+- Interfaz de televisión basada en Plex Live TV.
+- Funcionalidades IPTV basadas en TiviMate.
+- Catálogo unificado de Plex, IPTV y Stremio.
+- Prioridad automática Plex > IPTV > Stremio.
+- Selección de la mejor calidad compatible dentro de cada proveedor.
+- Castellano de España exclusivamente.
+- Actualización automática al iniciar.
+- Aplicación ligera y rápida.
+
+Implementa únicamente aquello que falte o necesite mejoras.
+
+══════════════════════════════════════
+1. AUDITORÍA FUNCIONAL COMPLETA
+══════════════════════════════════════
+
+Revisa todas las pantallas, botones, menús, conexiones y configuraciones.
+
+Identifica:
+
+- Botones sin funcionalidad.
+- Funcionalidades simuladas.
+- Pantallas incompletas.
+- Datos ficticios.
+- Configuraciones que no se guardan.
+- Errores de navegación.
+- Problemas de reproducción.
+- Errores de sincronización.
+- Pérdidas de información.
+- Código duplicado.
+- Dependencias innecesarias.
+- Consumo excesivo de memoria.
+- Procesos que permanecen activos innecesariamente.
+- Errores de compilación.
+- Problemas de compatibilidad.
+
+Corrige directamente los problemas encontrados.
+
+No consideres funcional una característica únicamente porque exista su interfaz gráfica.
+
+══════════════════════════════════════
+2. FIDELIDAD VISUAL AVANZADA A NUVIO
+══════════════════════════════════════
+
+Vuelve a revisar los repositorios oficiales:
+
+https://github.com/NuvioMedia/NuvioTV
+
+https://github.com/NuvioMedia/NuvioMobile
+
+Compara las pantallas implementadas con las referencias actuales.
+
+Revisa específicamente:
+
+- Tamaño de las portadas.
+- Proporciones.
+- Número de elementos visibles por fila.
+- Posición de los carruseles.
+- Tamaño de los logotipos.
+- Posición de títulos.
+- Tipografías.
+- Transparencias.
+- Degradados.
+- Separaciones.
+- Espaciados.
+- Animaciones.
+- Estados de selección.
+- Transiciones.
+- Comportamiento del fondo.
+- Restauración de navegación.
+
+Mantén la máxima fidelidad visual posible respetando las licencias y la identidad propia de nuestra aplicación.
+
+Cuando una portada reciba el foco:
+
+- Actualizar el fondo suavemente.
+- Actualizar el título y los metadatos.
+- Evitar parpadeos.
+- Cancelar peticiones anteriores.
+- Evitar descargar imágenes que ya no se necesitan.
+
+Cuando el usuario recorra rápidamente un carrusel, esperar brevemente a que el foco se estabilice antes de descargar imágenes panorámicas de alta resolución.
+
+No introducir vídeos automáticos de fondo que aumenten el consumo de recursos.
+
+══════════════════════════════════════
+3. PANTALLA DE INICIO PERSONALIZABLE
+══════════════════════════════════════
+
+Completa la pantalla de inicio con los siguientes carruseles cuando exista contenido disponible:
+
+- Continuar viendo.
+- Próximos episodios.
+- Últimos canales vistos.
+- Canales favoritos en directo.
+- Películas añadidas recientemente.
+- Series añadidas recientemente.
+- Novedades de Plex.
+- Novedades de IPTV.
+- Películas populares.
+- Series populares.
+- Documentales.
+- Mejor valoradas.
+- Colecciones y sagas.
+- Porque has visto...
+- Mi lista.
+
+Permite:
+
+- Reordenar filas.
+- Ocultar filas.
+- Mostrar filas.
+- Restaurar distribución predeterminada.
+- Elegir pantalla inicial.
+
+Opciones de pantalla inicial:
+
+- Inicio.
+- Películas.
+- Series.
+- TV en directo.
+- Última sección utilizada.
+- Último canal reproducido.
+
+No cargar todos los carruseles simultáneamente.
+
+Priorizar los elementos visibles.
+
+No mostrar filas vacías.
+
+No duplicar contenidos dentro de una misma fila.
+
+══════════════════════════════════════
+4. FICHAS MULTIMEDIA COMPLETAS
+══════════════════════════════════════
+
+Completa las fichas de películas y series con:
+
+- Logotipo oficial cuando esté autorizado y disponible.
+- Título castellano.
+- Título original.
+- Sinopsis en castellano.
+- Año.
+- Duración.
+- País.
+- Géneros.
+- Director.
+- Reparto.
+- Clasificación por edades.
+- Valoraciones disponibles.
+- Calidad máxima disponible.
+- Idiomas.
+- Tráiler en castellano cuando esté disponible.
+- Servidores disponibles.
+- Fuente recomendada.
+- Contenido relacionado.
+- Colecciones.
+- Sagas.
+
+Al seleccionar un actor, permitir consultar otras películas y series disponibles de ese actor.
+
+Al seleccionar una colección, mostrar sus películas ordenadas cronológicamente.
+
+No mostrar secciones vacías.
+
+No introducir información inventada cuando falten metadatos.
+
+SERIES
+
+Añadir cuando falte:
+
+- Selector de temporadas.
+- Número de episodios disponibles.
+- Episodios pendientes.
+- Fecha de emisión.
+- Duración individual.
+- Progreso individual.
+- Marcar episodio como visto.
+- Marcar temporada completa como vista.
+- Marcar serie completa como vista.
+- Desmarcar contenidos.
+- Ocultar spoilers.
+- Temporadas especiales.
+
+Mostrar claramente si faltan episodios entre temporadas o proveedores.
+
+══════════════════════════════════════
+5. BUSCADOR AVANZADO
+══════════════════════════════════════
+
+Completa el buscador universal existente.
+
+Debe admitir:
+
+- Búsqueda por voz cuando el dispositivo lo permita.
+- Búsqueda mediante mando.
+- Búsqueda mediante teclado.
+- Historial de búsquedas.
+- Eliminar historial.
+- Sugerencias.
+- Búsquedas recientes.
+- Tolerancia a errores tipográficos.
+- Búsqueda sin tildes.
+- Títulos originales.
+- Títulos traducidos.
+- Actores.
+- Directores.
+- Géneros.
+- Canales.
+- Programas de televisión.
+
+Añadir filtros combinables:
+
+- Proveedor.
+- Película.
+- Serie.
+- Documental.
+- Año.
+- Género.
+- Valoración.
+- Resolución.
+- Disponible en castellano.
+- Disponible para reproducir.
+- Visto.
+- Pendiente.
+
+Ordenación:
+
+- Relevancia.
+- Popularidad.
+- Fecha de estreno.
+- Añadido recientemente.
+- Valoración.
+- Orden alfabético.
+
+Realizar primero una búsqueda local inmediata.
+
+Añadir después los resultados remotos progresivamente.
+
+Evitar que un proveedor lento bloquee el buscador.
+
+══════════════════════════════════════
+6. REPRODUCTOR MULTIMEDIA AVANZADO
+══════════════════════════════════════
+
+Revisa el reproductor actual basado en Media3 ExoPlayer.
+
+Completa las siguientes funcionalidades cuando sean compatibles con el dispositivo.
+
+CONTROLES
+
+- Reproducir.
+- Pausar.
+- Avanzar.
+- Retroceder.
+- Saltos configurables de 10, 15, 30 y 60 segundos.
+- Avance progresivo al mantener pulsado.
+- Barra de progreso.
+- Tiempo transcurrido.
+- Tiempo restante.
+- Hora estimada de finalización.
+- Previsualización temporal cuando existan miniaturas.
+- Pantalla completa.
+- Velocidad de reproducción.
+- Temporizador de apagado.
+
+IMAGEN
+
+- Ajustar a pantalla.
+- Mantener proporción original.
+- Rellenar pantalla.
+- Zoom.
+- Información HDR.
+- Resolución real de reproducción.
+- Frecuencia de imagen cuando esté disponible.
+- Adaptación automática de frecuencia cuando el dispositivo lo admita.
+
+AUDIO
+
+- Selección de pista.
+- Castellano automático.
+- Información de códec.
+- Información estéreo y multicanal.
+- Ajuste de sincronización de audio cuando sea viable.
+- Compatibilidad con salida de audio del dispositivo.
+
+SUBTÍTULOS
+
+Mantener desactivados por defecto.
+
+Permitir activarlos manualmente en castellano.
+
+- Tamaño.
+- Color.
+- Fondo.
+- Posición cuando sea compatible.
+- Sincronización.
+- Preferencias persistentes.
+
+REPRODUCCIÓN
+
+- Siguiente episodio automático.
+- Cuenta atrás configurable.
+- Cancelar siguiente episodio.
+- Saltar introducción cuando existan marcadores fiables.
+- Saltar créditos cuando existan marcadores fiables.
+- Reanudar reproducción.
+- Reiniciar desde el principio.
+- Picture in Picture en móvil.
+- Integración con controles multimedia de Android.
+
+No añadir botones de funcionalidades que el motor no pueda ejecutar realmente.
+
+══════════════════════════════════════
+7. PANEL DE INFORMACIÓN TÉCNICA
+══════════════════════════════════════
+
+Añade al reproductor una opción discreta:
+
+"Información de reproducción"
+
+Mostrar cuando esté disponible:
+
+- Proveedor.
+- Nombre del servidor.
+- Resolución original.
+- Resolución reproducida.
+- Códec de vídeo.
+- Códec de audio.
+- Bitrate.
+- FPS.
+- HDR.
+- Canales de audio.
+- Idioma seleccionado.
+- Tamaño del búfer.
+- Velocidad de descarga estimada.
+- Fotogramas perdidos.
+- Reproducción directa.
+- Transcodificación.
+- Tiempo de inicio.
+- Errores recientes.
+
+Esta información debe permanecer oculta durante el uso normal.
+
+No mostrar tokens, contraseñas ni direcciones privadas completas.
+
+══════════════════════════════════════
+8. OPTIMIZACIÓN DEL BÚFER
+══════════════════════════════════════
+
+Diferenciar las configuraciones de reproducción según el contenido.
+
+TELEVISIÓN EN DIRECTO
+
+- Priorizar inicio rápido.
+- Reducir retrasos.
+- Evitar acumulación excesiva de memoria.
+- Recuperar la emisión después de cortes.
+- Permitir volver al directo.
+
+PELÍCULAS Y SERIES
+
+- Priorizar estabilidad.
+- Adaptar el búfer a la conexión.
+- Evitar pausas innecesarias.
+- Mantener el progreso durante cambios de fuente.
+
+Incluir en ajustes avanzados:
+
+- Automático.
+- Inicio rápido.
+- Equilibrado.
+- Conexiones inestables.
+
+Seleccionar Automático por defecto.
+
+No reservar grandes cantidades de memoria indiscriminadamente.
+
+Ajustar el comportamiento mediante mediciones reales.
+
+══════════════════════════════════════
+9. MEJORAS AVANZADAS DE PLEX
+══════════════════════════════════════
+
+Revisa completamente la integración existente.
+
+Comprueba:
+
+- Inicio de sesión.
+- Vinculación mediante código.
+- Servidores compartidos.
+- Bibliotecas autorizadas.
+- Servidores locales.
+- Servidores remotos.
+- Diferentes versiones de archivos.
+- Selección de pistas.
+- Sincronización del progreso.
+- Colecciones.
+- Listas de reproducción.
+- Contenidos añadidos recientemente.
+- Estado de visualización.
+
+Gestiona correctamente:
+
+- Servidor apagado.
+- Credenciales revocadas.
+- Token inválido.
+- Biblioteca eliminada.
+- Permisos insuficientes.
+- Servidor saturado.
+- Conexión remota limitada.
+- Archivo incompatible.
+- Transcodificación no disponible.
+
+Cuando Plex tenga varias versiones del mismo archivo, comprobar cuál ofrece la mejor experiencia compatible.
+
+Mantener siempre la prioridad general de Plex sobre IPTV y Stremio.
+
+══════════════════════════════════════
+10. GESTOR PROFESIONAL DE COMPLEMENTOS
+══════════════════════════════════════
+
+Mejora el apartado de Stremio.
+
+Cada complemento mostrará:
+
+- Nombre.
+- Icono.
+- Versión.
+- Descripción.
+- Estado.
+- Recursos disponibles.
+- Última comprobación.
+- Tiempo de respuesta.
+- Último error.
+
+Permitir:
+
+- Instalar mediante URL.
+- Configurar.
+- Activar.
+- Desactivar.
+- Reordenar.
+- Actualizar.
+- Comprobar conexión.
+- Eliminar.
+
+Implementar un botón:
+
+"Comprobar todos los complementos"
+
+Realizar comprobaciones reales con límites de concurrencia.
+
+Un complemento lento o defectuoso no debe bloquear el resto.
+
+Diferenciar:
+
+- Complemento instalado.
+- Complemento accesible.
+- Catálogo funcional.
+- Fuente encontrada.
+- Fuente compatible.
+- Reproducción verificada.
+
+No ejecutar código remoto arbitrario.
+
+No mostrar direcciones que contengan credenciales.
+
+══════════════════════════════════════
+11. IPTV. FUNCIONES AVANZADAS PENDIENTES
+══════════════════════════════════════
+
+Mantener televisión en directo, películas y series IPTV.
+
+Completar la gestión de proveedores.
+
+Cada proveedor mostrará:
+
+- Nombre personalizado.
+- Tipo de conexión.
+- Estado.
+- Fecha de actualización.
+- Número de canales.
+- Número de películas.
+- Número de series.
+- Número de episodios indexados.
+- Estado de EPG.
+- Fecha de caducidad cuando esté disponible.
+- Límite de conexiones cuando esté disponible.
+- Último error.
+
+Permitir:
+
+- Editar proveedor.
+- Actualizar.
+- Probar conexión.
+- Desactivar temporalmente.
+- Cambiar prioridad interna.
+- Eliminar con confirmación.
+
+GESTIÓN DE CANALES
+
+- Renombrar.
+- Reordenar.
+- Ocultar.
+- Recuperar canales ocultos.
+- Cambiar logotipos.
+- Crear grupos personalizados.
+- Incorporar canales de diferentes proveedores al mismo grupo.
+- Gestionar favoritos.
+- Seleccionar versiones alternativas.
+- Recordar la calidad preferida.
+
+IMPORTACIÓN
+
+Mostrar un resumen antes de importar:
+
+- Canales detectados.
+- Películas detectadas.
+- Series detectadas.
+- Categorías.
+- Posibles duplicados.
+- Idiomas.
+- Contenido excluido.
+
+Permitir modificar posteriormente los grupos seleccionados sin tener que eliminar el proveedor.
+
+No perder favoritos, asociaciones manuales ni progreso al actualizar.
+
+══════════════════════════════════════
+12. GUÍA EPG AVANZADA TIPO PLEX
+══════════════════════════════════════
+
+Revisa nuevamente:
+
+https://support.plex.tv/articles/225877387-program-guide/
+
+https://support.plex.tv/articles/115007689648-watching-live-tv/
+
+https://www.plex.tv/blog/the-beginners-guide-to-live-tv-on-plex/
+
+Completa las funcionalidades pendientes:
+
+- Vista Ahora.
+- Vista Guía TV.
+- Favoritos.
+- Categorías.
+- Selector de día.
+- Botón volver a ahora.
+- Línea de hora actual.
+- Información superior del programa.
+- Imágenes.
+- Programa anterior.
+- Programa siguiente.
+- Duración.
+- Tiempo restante.
+- Clasificación por edades.
+- Género.
+- Temporada.
+- Episodio.
+- Recordatorios.
+
+Al navegar por la guía mientras se reproduce un canal:
+
+- Mantener la reproducción actual.
+- Mostrar una vista previa del canal que ya se está reproduciendo cuando sea viable.
+- Reutilizar el mismo reproductor.
+- No abrir una segunda conexión IPTV.
+- No cambiar de canal hasta pulsar aceptar.
+
+Permitir configurar:
+
+- Una o varias guías XMLTV.
+- Corrección global de horario.
+- Corrección individual por canal.
+- Asociación manual.
+- Frecuencia de actualización.
+- Número de días almacenados.
+
+Respetar los cambios de hora de verano e invierno.
+
+No perder asociaciones manuales durante actualizaciones.
+
+══════════════════════════════════════
+13. INTEGRACIÓN ENTRE EPG Y CATÁLOGO
+══════════════════════════════════════
+
+Implementa una mejora adicional aprovechando el catálogo universal existente.
+
+Cuando una película o episodio esté siendo emitido por televisión:
+
+- Intentar identificar la obra mediante metadatos.
+- Comprobar si también está disponible en Plex, IPTV VOD o Stremio.
+- Relacionar la emisión con la ficha multimedia correspondiente.
+
+Ejemplo:
+
+El usuario consulta una película en la guía de televisión que ya ha comenzado.
+
+Si también está disponible bajo demanda, ofrecer:
+
+- Ver en directo.
+- Ver desde el principio mediante una fuente VOD.
+- Ver ficha.
+- Añadir a mi lista.
+
+No confundir esta funcionalidad con Catch-up.
+
+Si la película está disponible en Plex, ofrecer Plex como primera alternativa bajo demanda.
+
+Utilizar el motor de reconocimiento existente.
+
+No crear un segundo sistema de identificación.
+
+No asociar automáticamente programas cuando exista riesgo de coincidencia incorrecta.
+
+══════════════════════════════════════
+14. RECORDATORIOS DE TELEVISIÓN
+══════════════════════════════════════
+
+Permitir configurar recordatorios para programas futuros.
+
+Opciones:
+
+- Al comenzar.
+- 5 minutos antes.
+- 10 minutos antes.
+- 15 minutos antes.
+
+Utilizar las notificaciones permitidas por Android y las capacidades del dispositivo.
+
+Permitir consultar y cancelar recordatorios.
+
+Actualizar el recordatorio cuando cambie la programación.
+
+No interrumpir automáticamente una película o serie que se esté reproduciendo.
+
+Mostrar la notificación de forma discreta cuando sea posible.
+
+══════════════════════════════════════
+15. CONTINUAR VIENDO INTELIGENTE
+══════════════════════════════════════
+
+Revisa la gestión actual del progreso.
+
+Implementar:
+
+- Eliminar manualmente de continuar viendo.
+- Reiniciar progreso.
+- Marcar como terminado.
+- Siguiente episodio pendiente.
+- Detectar finalización.
+- No volver a mostrar películas terminadas.
+- Recuperar reproducción tras cierre inesperado.
+- Evitar duplicados de diferentes proveedores.
+
+Cuando una película se encuentre próxima a finalizar, utilizar marcadores de créditos si están disponibles.
+
+Cuando no existan marcadores, aplicar un criterio configurable de finalización.
+
+No dar por terminado un contenido mientras el usuario siga reproduciéndolo.
+
+Si una fuente desaparece, conservar el progreso para otras fuentes equivalentes.
+
+Guardar el progreso de forma periódica y eficiente.
+
+══════════════════════════════════════
+16. RECOMENDACIONES SIN INTELIGENCIA ARTIFICIAL
+══════════════════════════════════════
+
+Implementa recomendaciones locales ligeras utilizando:
+
+- Géneros vistos.
+- Actores frecuentes.
+- Directores.
+- Películas terminadas.
+- Series seguidas.
+- Valoraciones disponibles.
+- Contenidos relacionados.
+- Novedades.
+
+Crear una fila:
+
+"Porque has visto..."
+
+Priorizar contenidos disponibles en castellano.
+
+Evitar recomendar continuamente contenidos terminados.
+
+No utilizar Gemini, modelos de lenguaje ni APIs de inteligencia artificial de pago para esta función.
+
+No enviar el historial personal a servicios externos innecesarios.
+
+══════════════════════════════════════
+17. MODO SOLO CONTENIDO DISPONIBLE
+══════════════════════════════════════
+
+Implementar un ajuste:
+
+"Mostrar únicamente contenido disponible"
+
+Activado por defecto para bibliotecas verificadas.
+
+Cuando esté activado:
+
+- Priorizar contenido con fuentes válidas.
+- Ocultar contenido confirmado como no reproducible.
+- No considerar que una ficha de catálogo garantiza disponibilidad.
+- Diferenciar contenido pendiente de comprobación.
+
+Evitar que el catálogo quede vacío mientras se están verificando proveedores.
+
+Permitir consultar contenido pendiente por separado.
+
+No ocultar permanentemente películas por un error temporal de conexión.
+
+══════════════════════════════════════
+18. CONFIGURACIÓN DESDE EL MÓVIL MEDIANTE QR
+══════════════════════════════════════
+
+Estudia e implementa una vinculación sencilla entre Android TV y móvil Android.
+
+Objetivo:
+
+Evitar escribir URLs IPTV, usuarios, contraseñas y configuraciones largas utilizando el mando del televisor.
+
+Funcionamiento deseado:
+
+1. Abrir ajustes en televisión.
+2. Seleccionar configurar desde móvil.
+3. Mostrar código QR temporal.
+4. Escanear desde nuestra aplicación móvil.
+5. Confirmar la vinculación.
+6. Transferir únicamente la configuración seleccionada.
+
+Priorizar comunicación segura dentro de la red local.
+
+Utilizar mecanismos de vinculación establecidos y conexiones cifradas.
+
+El código QR no debe contener directamente contraseñas, tokens ni credenciales.
+
+Permitir:
+
+- Configurar proveedor IPTV.
+- Añadir complementos.
+- Configurar preferencias.
+- Transferir favoritos.
+- Transferir ajustes de reproducción.
+
+No exigir un servidor permanente ni una cuenta propia.
+
+Si esta función introduce una dependencia compleja, mantenerla como módulo opcional sin perjudicar el funcionamiento principal.
+
+══════════════════════════════════════
+19. COPIA DE SEGURIDAD Y RESTAURACIÓN
+══════════════════════════════════════
+
+Añadir opciones:
+
+- Exportar configuración.
+- Importar configuración.
+- Restaurar preferencias.
+- Exportar favoritos.
+- Exportar asociaciones manuales.
+- Exportar orden de canales.
+- Exportar grupos personalizados.
+- Exportar historial local.
+
+Excluir credenciales y tokens de las exportaciones sin protección.
+
+Si se permite incluir información sensible, utilizar un formato cifrado mediante mecanismos establecidos.
+
+Validar los archivos antes de importarlos.
+
+Permitir combinar configuraciones existentes sin destruir datos.
+
+No sobrescribir configuraciones sin confirmación.
+
+══════════════════════════════════════
+20. MODO DE BAJO CONSUMO
+══════════════════════════════════════
+
+Implementar tres modos:
+
+AUTOMÁTICO
+
+Detectar las capacidades del dispositivo.
+
+NORMAL
+
+Experiencia visual completa.
+
+RENDIMIENTO
+
+Optimizado para dispositivos de baja potencia.
+
+En modo rendimiento:
+
+- Reducir animaciones.
+- Limitar imágenes panorámicas.
+- Reducir resolución de miniaturas.
+- Reducir precarga.
+- Limitar procesos secundarios.
+- Reducir consumo de memoria.
+- Evitar efectos gráficos costosos.
+
+Añadir también un ajuste de ahorro de datos para móviles.
+
+No reducir automáticamente la calidad de vídeo si la conexión es suficiente y el usuario no ha activado ese ajuste.
+
+══════════════════════════════════════
+21. DIAGNÓSTICO AUTOMÁTICO
+══════════════════════════════════════
+
+Crear una opción en ajustes:
+
+"Comprobar todas las conexiones"
+
+Ejecutar pruebas reales de:
+
+- Conexión a Internet.
+- Autenticación Plex.
+- Acceso a servidores Plex.
+- Bibliotecas.
+- Proveedores IPTV.
+- Listas M3U.
+- Xtream Codes.
+- Películas IPTV.
+- Series IPTV.
+- EPG.
+- Complementos Stremio.
+- Metadatos.
+- Base de datos local.
+- Espacio disponible.
+- Compatibilidad del reproductor.
+
+Mostrar resultados individuales:
+
+- Operativo.
+- Conectado con limitaciones.
+- Requiere autenticación.
+- Sin contenido.
+- Sin conexión.
+- Error de configuración.
+- Formato incompatible.
+- Pendiente de comprobación.
+
+Mostrar una explicación comprensible y una solución recomendada.
+
+No realizar pruebas de reproducción simultáneas que consuman conexiones IPTV adicionales.
+
+Incluir un registro de diagnóstico exportable sin información sensible.
+
+══════════════════════════════════════
+22. GESTIÓN INTELIGENTE DE ERRORES
+══════════════════════════════════════
+
+Evitar mensajes técnicos incomprensibles.
+
+Ejemplos:
+
+"El servidor Plex no responde. Se está buscando otra fuente disponible."
+
+"El proveedor IPTV ha rechazado la conexión."
+
+"No se ha encontrado audio en castellano confirmado."
+
+"Este formato de vídeo no es compatible con tu dispositivo."
+
+"La guía de televisión no está disponible temporalmente."
+
+"Esta película sigue disponible en otro servidor."
+
+Identificar correctamente:
+
+- Error de red.
+- Error de autenticación.
+- Error de proveedor.
+- Error de formato.
+- Error de códec.
+- Error de permisos.
+- Fuente caducada.
+- Límite de conexiones.
+- Metadatos incorrectos.
+
+Implementar recuperación automática cuando sea posible.
+
+Evitar reintentos infinitos.
+
+No cerrar la aplicación por un error de un proveedor.
+
+══════════════════════════════════════
+23. SEGURIDAD Y PRIVACIDAD
+══════════════════════════════════════
+
+Realiza una auditoría de seguridad del código actual.
+
+Comprueba:
+
+- Almacenamiento de tokens.
+- Credenciales IPTV.
+- URLs privadas.
+- Registros.
+- Copias de seguridad.
+- Permisos Android.
+- Conexiones HTTP y HTTPS.
+- Validación de certificados.
+- Componentes exportados.
+- Dependencias externas.
+- Procesamiento de archivos M3U.
+- Procesamiento XMLTV.
+- Complementos remotos.
+- Configuración de compilación de producción.
+
+Protege los secretos utilizando Android Keystore y mecanismos de cifrado adecuados.
+
+No guardar contraseñas en texto plano.
+
+No incluir credenciales en registros.
+
+No conceder permisos Android innecesarios.
+
+No desactivar globalmente las protecciones de seguridad de red.
+
+No permitir que archivos externos ejecuten código.
+
+Limitar el procesamiento de archivos excesivamente grandes o malformados.
+
+Permitir cerrar sesión, desvincular proveedores y borrar datos locales mediante acciones controladas.
+
+══════════════════════════════════════
+24. LIMPIEZA Y OPTIMIZACIÓN FINAL
+══════════════════════════════════════
+
+Revisa todo el código generado hasta ahora.
+
+Elimina únicamente después de verificar que no se utiliza:
+
+- Código muerto.
+- Dependencias redundantes.
+- Imágenes innecesarias.
+- Recursos de demostración.
+- Componentes duplicados.
+- Importaciones sin uso.
+- Procesos secundarios innecesarios.
+- Configuraciones obsoletas.
+
+Optimiza:
+
+- Consultas Room.
+- Índices de búsqueda.
+- Caché.
+- Procesamiento de imágenes.
+- Consumo de memoria.
+- Reutilización del reproductor.
+- Cancelación de tareas.
+- Renderizado de carruseles.
+- Navegación con mando.
+- Actualización incremental.
+- Importación IPTV.
+
+Comprueba que no se descargan imágenes originales de gran tamaño para mostrar miniaturas pequeñas.
+
+No mantener actividades, reproductores o conexiones anteriores retenidas en memoria.
+
+No aumentar innecesariamente el tamaño del APK.
+
+══════════════════════════════════════
+25. PRUEBAS AVANZADAS DE REGRESIÓN
+══════════════════════════════════════
+
+Ejecutar las siguientes pruebas cuando el entorno lo permita:
+
+- Abrir y cerrar la aplicación repetidamente.
+- Navegar rápidamente por cientos de portadas.
+- Abrir y cerrar fichas.
+- Reproducir diferentes películas.
+- Cambiar rápidamente de canal.
+- Cambiar entre IPTV y películas.
+- Desconectar Internet.
+- Recuperar Internet.
+- Desconectar Plex.
+- Recuperar Plex.
+- Actualizar listas IPTV.
+- Añadir nuevos episodios.
+- Eliminar temporalmente la disponibilidad de una fuente de prueba.
+- Comprobar persistencia de favoritos.
+- Comprobar persistencia del progreso.
+- Comprobar asociaciones manuales.
+- Comprobar selección automática de proveedor.
+- Comprobar castellano exclusivo.
+- Comprobar canales sin EPG.
+- Comprobar desfases horarios.
+- Comprobar listas grandes.
+- Comprobar consumo de memoria.
+- Comprobar estabilidad prolongada del reproductor.
+
+PRUEBAS ANDROID TV
+
+Verificar que toda la aplicación pueda manejarse únicamente con el mando.
+
+PRUEBAS MÓVIL
+
+Verificar navegación táctil, rotación, pantalla completa y recuperación de actividad.
+
+No modificar cuentas o datos reales para realizar pruebas destructivas.
+
+Utilizar entornos y datos de prueba aislados.
+
+══════════════════════════════════════
+26. COMPILACIÓN Y ENTREGA
+══════════════════════════════════════
+
+Cuando se hayan completado las mejoras:
+
+- Compilar el proyecto.
+- Revisar errores de Gradle.
+- Ejecutar pruebas unitarias.
+- Ejecutar comprobaciones de Android Lint.
+- Comprobar compatibilidad de dependencias.
+- Revisar AndroidManifest.
+- Verificar compatibilidad Android TV.
+- Verificar compatibilidad Android móvil.
+- Comprobar tamaño del APK.
+- Generar APK de prueba si el entorno lo permite.
+
+Priorizar un único APK compatible con móvil y televisión.
+
+No generar claves de firma definitivas de producción sin autorización.
+
+No publicar en Google Play.
+
+No afirmar que el APK funciona en dispositivos físicos si no se ha probado realmente.
+
+══════════════════════════════════════
+27. PRIORIDADES DE EJECUCIÓN
+══════════════════════════════════════
+
+Ejecutar en este orden:
+
+PRIORIDAD 1. CRÍTICA
+
+- Errores de compilación.
+- Errores de reproducción.
+- Conexiones.
+- Selección automática.
+- Reconocimiento de contenidos.
+- Seguridad.
+- Estabilidad.
+
+PRIORIDAD 2. ALTA
+
+- Fidelidad visual a Nuvio.
+- Fidelidad visual a Plex TV.
+- Navegación mediante mando.
+- Rendimiento.
+- EPG.
+- Sincronización.
+- Gestión de IPTV.
+
+PRIORIDAD 3. MEDIA
+
+- Buscador avanzado.
+- Ajustes del reproductor.
+- Fichas ampliadas.
+- Diagnóstico.
+- Personalización.
+- Continuar viendo.
+- Copias de seguridad.
+
+PRIORIDAD 4. OPCIONAL
+
+- Vinculación móvil mediante QR.
+- Recordatorios.
+- Recomendaciones locales.
+- Integración entre EPG y catálogo VOD.
+
+No implementar funcionalidades opcionales a costa de perjudicar el rendimiento o estabilidad de las principales.
+
+══════════════════════════════════════
+28. INSTRUCCIÓN FINAL
+══════════════════════════════════════
+
+Continúa inmediatamente sobre el trabajo realizado.
+
+No empieces desde cero.
+
+No vuelvas a implementar componentes que ya funcionen correctamente.
+
+No modifiques la prioridad Plex > IPTV > Stremio.
+
+No elimines las películas y series de IPTV.
+
+No añadas plataformas ni proveedores adicionales.
+
+No introduzcas funcionalidades de pago.
+
+No añadas dependencias obligatorias de servidores externos propios.
+
+No utilices inteligencia artificial durante el funcionamiento normal de la aplicación.
+
+Trabaja directamente sobre los archivos.
+
+Corrige los errores que encuentres.
+
+Actualiza PROJECT_STATUS.md después de cada fase.
+
+Al finalizar, entrega un resumen con:
+
+1. Funcionalidades que ya estaban implementadas.
+2. Funcionalidades nuevas incorporadas.
+3. Errores encontrados y corregidos.
+4. Mejoras de rendimiento.
+5. Pruebas ejecutadas.
+6. Pruebas pendientes de dispositivo real.
+7. Estado de compilación.
+8. APK generado, si ha sido posible.
+9. Limitaciones técnicas pendientes.
+
+No te limites a recomendar cambios.
+
+Implementa, comprueba, corrige y continúa hasta donde permitan tus herramientas.
+
+El objetivo final es disponer de una aplicación multimedia que pueda utilizarse diariamente en Android TV y móvil con una experiencia profesional, rápida, estable y completamente en castellano.

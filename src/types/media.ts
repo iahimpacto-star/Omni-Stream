@@ -1,4 +1,4 @@
-export type SourceType = 'plex' | 'stremio' | 'iptv' | 'catalog';
+export type SourceType = 'plex' | 'iptv' | 'stremio' | 'catalog';
 
 export type MediaKind = 'movie' | 'series';
 
@@ -13,7 +13,7 @@ export type VideoQuality =
   | 'Desconocida'
   | 'CAM/TS';
 
-export type NavTab = 'home' | 'movies' | 'series' | 'upcoming' | 'live' | 'mylist';
+export type NavTab = 'home' | 'movies' | 'series' | 'live' | 'mylist' | 'upcoming';
 
 export type AspectRatioMode = 'contain' | 'cover' | '16:9';
 
@@ -37,6 +37,65 @@ export type ChannelSortMode =
   | 'number'
   | 'most_watched'
   | 'recent';
+
+export type MediaEditionType =
+  | 'theatrical'
+  | 'extended'
+  | 'directors_cut'
+  | 'unrated'
+  | 'remastered'
+  | 'special'
+  | 'unknown';
+
+export type CastilianStatus =
+  | 'confirmed_castilian'
+  | 'ambiguous_spanish'
+  | 'latam'
+  | 'foreign'
+  | 'unknown';
+
+export type ProviderAvailabilityLabel =
+  | 'Disponible'
+  | 'Disponible en otro idioma'
+  | 'No disponible'
+  | 'Proveedor desconectado'
+  | 'No verificado';
+
+export interface ManualMatchOverride {
+  id: string;
+  action: 'relink' | 'merge' | 'split' | 'custom_poster';
+  sourceKey: string;
+  targetCanonicalId?: string;
+  excludedCanonicalId?: string;
+  tmdbId?: number;
+  imdbId?: string;
+  tvdbId?: number;
+  customPoster?: string;
+  note?: string;
+  createdAt: number;
+}
+
+export interface CatalogSyncProviderState {
+  sourceId: string;
+  sourceType: SourceType;
+  name: string;
+  status: 'idle' | 'syncing' | 'ok' | 'offline' | 'error';
+  lastSyncedAt?: number;
+  lastError?: string;
+  itemCount?: number;
+  etag?: string;
+  lastModified?: string;
+  fingerprint?: string;
+}
+
+export interface SourceHealthMetric {
+  sourceId: string;
+  online: boolean;
+  errorCount: number;
+  lastErrorAt?: number;
+  avgStartupMs?: number;
+  stabilityScore?: number; // 0-100
+}
 
 export interface ArtworkPalette {
   from: string;
@@ -74,6 +133,20 @@ export interface StreamSource {
   fileSize?: string;
   addonName?: string;
   language?: string;
+  castilianStatus?: CastilianStatus;
+  confirmedCastilianAudio?: boolean;
+  iptvCategory?: string;
+  edition?: MediaEditionType;
+  editionLabel?: string;
+  directPlay?: boolean;
+  compatible?: boolean;
+  available?: boolean;
+  providerOnline?: boolean;
+  stabilityScore?: number;
+  avgStartMs?: number;
+  errorCount?: number;
+  externalItemId?: string;
+  durationSec?: number;
   codec?: string;
   subtitles?: Array<{ lang: string; label: string; url?: string }>;
   audioTracks?: Array<{ lang: string; label: string }>;
@@ -92,6 +165,8 @@ export interface Episode {
   seasonNumber: number;
   seasonName?: string;
   episodeNumber: number;
+  endEpisodeNumber?: number; // For double episodes (e.g. S01E01-E02)
+  isSpecial?: boolean;
   title: string;
   synopsis: string;
   synopsisMissingEs?: boolean;
@@ -122,13 +197,21 @@ export interface XtreamSeriesMeta {
   playlistName: string;
 }
 
+export interface MediaEditionGroup {
+  edition: MediaEditionType;
+  label: string;
+  sources: StreamSource[];
+}
+
 export interface MediaItem {
   id: string;
   imdbId?: string;
   tmdbId?: number;
+  tvdbId?: number;
   kind: MediaKind;
   title: string;
   originalTitle?: string;
+  alternativeTitles?: string[];
   year: number;
   releaseDate?: string; // ISO YYYY-MM-DD
   statusLabel?: string; // Castellano: Estrenada, En emisión, Finalizada, Próximamente
@@ -144,6 +227,7 @@ export interface MediaItem {
   isKidsFriendly: boolean;
   poster?: string;
   backdrop?: string;
+  logoUrl?: string;
   trailerUrl?: string;
   watchProviders?: WatchProvidersByRegion;
   ambientColor: string;
@@ -156,6 +240,12 @@ export interface MediaItem {
   codec?: string;
   tmdbEnriched?: boolean;
   iptvGroup?: string;
+  edition?: MediaEditionType;
+  editionLabel?: string;
+  editions?: MediaEditionGroup[];
+  matchConfidence?: number;
+  matchLevel?: number;
+  needsVerification?: boolean;
   xtreamSeriesMeta?: XtreamSeriesMeta;
   sources: StreamSource[];
   seasons?: SeasonSummary[];
@@ -172,6 +262,20 @@ export interface EpgProgram {
   startTime: number; // epoch ms
   endTime: number; // epoch ms
   hasCatchup?: boolean;
+  poster?: string;
+  episodeLabel?: string;
+}
+
+export interface ChannelAlternativeVersion {
+  channelId: string;
+  sourceId: string;
+  name: string;
+  streamUrl: string;
+  format: 'hls' | 'mp4';
+  quality: VideoQuality;
+  codec?: string;
+  language?: string;
+  epgId?: string;
 }
 
 export interface LiveChannel {
@@ -192,7 +296,9 @@ export interface LiveChannel {
   epgId?: string;
   hasCatchup?: boolean;
   isKidsFriendly: boolean;
+  isAdult?: boolean;
   isDemo?: boolean;
+  alternativeVersions?: ChannelAlternativeVersion[];
 }
 
 export interface SourceConfig {
@@ -230,7 +336,9 @@ export interface SourceConfig {
   epgOffsetHours?: number;
   activeInGuide?: boolean;
   hasHttpStreams?: boolean;
-  // Own catalog
+  etag?: string;
+  lastModified?: string;
+  // Own catalog (legacy compatibility only)
   catalogMode?: 'direct' | 'local' | 'webdav' | 'import';
   webdavUrl?: string;
 }
@@ -274,8 +382,13 @@ export interface StremioAccountState {
 
 export interface WatchProgress {
   mediaId: string;
+  canonicalKey?: string; // Stable cross-provider ID (imdbId/tmdbId/canonical)
   episodeId?: string;
+  seasonNumber?: number;
+  episodeNumber?: number;
   sourceId: string;
+  providerType?: SourceType;
+  edition?: MediaEditionType;
   currentTimeSec: number;
   durationSec: number;
   updatedAt: number;
@@ -299,6 +412,8 @@ export interface ChannelCustomization {
   customName?: string;
   customNumber?: number;
   customGroup?: string;
+  customLogo?: string;
+  customEpgId?: string;
   hidden?: boolean;
   watchCount?: number;
   lastWatchedAt?: number;
@@ -324,6 +439,29 @@ export interface UserProfile {
 
 export type PreferredStreamFormat = 'auto' | 'hls' | 'mp4';
 
+export type BufferProfile = 'auto' | 'fast_start' | 'balanced' | 'unstable';
+export type PerformanceMode = 'auto' | 'normal' | 'performance';
+export type StartScreenOption = 'home' | 'movies' | 'series' | 'live' | 'last_tab' | 'last_channel';
+
+export interface SubtitleStyleSettings {
+  size: 'sm' | 'md' | 'lg';
+  color: 'white' | 'yellow' | 'cyan';
+  background: 'none' | 'semi' | 'solid';
+  offsetSec: number;
+}
+
+export interface TvReminder {
+  id: string;
+  channelId: string;
+  channelName: string;
+  programId: string;
+  programTitle: string;
+  startTime: number;
+  endTime: number;
+  leadMinutes: 0 | 5 | 10 | 15;
+  createdAt: number;
+}
+
 export interface AppSettings {
   appName: string;
   corsProxyUrl: string;
@@ -333,6 +471,12 @@ export interface AppSettings {
   showDemoCatalog: boolean;
   hideEmptyGroups: boolean;
   hideDuplicateChannels: boolean;
+  groupChannelVersions?: boolean;
+  hideAdultIptv?: boolean;
+  subtitlesEnabledByDefault?: boolean;
+  castilianIptvCategories?: string[];
+  homeRowOrder?: string[];
+  hiddenHomeRows?: string[];
   channelSortMode: ChannelSortMode;
   groupSortMode: 'default' | 'alpha_asc' | 'alpha_desc';
   sourcePriority: SourceType[];
@@ -341,6 +485,18 @@ export interface AppSettings {
   autoPlayNextEpisode?: boolean;
   autoSkipIntro?: boolean;
   hideWatchedInHome?: boolean;
+  /** Complementary UX, playback & performance settings */
+  startScreen?: StartScreenOption;
+  lastActiveTab?: NavTab;
+  onlyAvailableContent?: boolean;
+  bufferProfile?: BufferProfile;
+  performanceMode?: PerformanceMode;
+  mobileDataSaver?: boolean;
+  seekStepSeconds?: 10 | 15 | 30 | 60;
+  upNextCountdownSeconds?: 5 | 10 | 15;
+  completionThresholdPct?: 90 | 92 | 95;
+  hideEpisodeSpoilers?: boolean;
+  subtitleStyle?: SubtitleStyleSettings;
 }
 
 export interface PlaybackSession {
@@ -349,6 +505,8 @@ export interface PlaybackSession {
   episode?: Episode;
   streamSource?: StreamSource;
   channel?: LiveChannel;
+  startTimeSec?: number;
+  failoverCandidates?: StreamSource[];
 }
 
 export interface PersistedState {
@@ -367,6 +525,12 @@ export interface PersistedState {
   hiddenMovieGroups?: string[];
   hiddenSeriesGroups?: string[];
   favoriteChannelLists: FavoriteChannelList[];
+  manualMatchOverrides?: ManualMatchOverride[];
+  epgManualBindings?: Record<string, string>;
+  providerSyncState?: Record<string, CatalogSyncProviderState>;
+  tvReminders?: TvReminder[];
+  preferredChannelVersion?: Record<string, string>;
+  searchHistory?: string[];
   plexAccount?: PlexAccountState;
   stremioAccount?: StremioAccountState;
   lastChannelId?: string;
