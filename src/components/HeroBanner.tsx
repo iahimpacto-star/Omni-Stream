@@ -99,12 +99,12 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
 
   if (!activeItem) {
     return (
-      <section className="relative pt-24 md:pt-14 pb-12 px-4 sm:px-12 md:pl-[104px] max-w-[1680px] mx-auto">
-        <div className="rounded-[20px] bg-[#1A1A1A] border border-white/[0.08] p-10 text-center">
-          <h1 className="text-2xl font-bold text-white mb-2 tracking-tight">
+      <section className="relative pt-20 md:pt-14 pb-8 md:pb-12 px-4 sm:px-12 md:pl-[104px] max-w-[1680px] mx-auto">
+        <div className="rounded-[16px] md:rounded-[20px] bg-[#141821] md:bg-[#1A1A1A] border border-[#303846] md:border-white/[0.08] p-8 md:p-10 text-center">
+          <h1 className="text-xl md:text-2xl font-bold text-[#F7F9FC] mb-2 tracking-tight">
             Conecta Plex, Stremio o IPTV
           </h1>
-          <p className="text-sm text-[#B3B3B3]">
+          <p className="text-sm text-[#BCC5D2] md:text-[#B3B3B3]">
             Añade tus proveedores en Ajustes para unificar películas, series y televisión en directo en un solo catálogo.
           </p>
         </div>
@@ -126,52 +126,61 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
       aria-label="Contenido destacado"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
-      className="relative w-full min-h-[460px] sm:min-h-[520px] lg:min-h-[540px] 2xl:min-h-[600px] flex items-end overflow-hidden bg-[#0D0D0D]"
+      className={`relative w-full flex items-end overflow-hidden bg-[#090B10] md:bg-[#0D0D0D] ${
+        isMobile
+          ? 'min-h-[280px] max-h-[45vh] sm:min-h-[340px]'
+          : 'min-h-[460px] sm:min-h-[520px] lg:min-h-[540px] 2xl:min-h-[600px]'
+      }`}
     >
-      {/* Full-bleed panoramic artwork — NuvioTV Modern backdrop bleed behind floating sidebar */}
+      {/* Full-bleed artwork — vertical-adapted on mobile, panoramic on TV/Desktop */}
       <div className="absolute inset-0">
         <MediaArtwork
           src={
             isMobile
-              ? backdropTarget.backdrop || backdropTarget.poster
+              ? backdropTarget.poster || backdropTarget.backdrop
               : backdropTarget.backdrop || backdropTarget.poster
           }
           alt={backdropTarget.title}
           title={backdropTarget.title}
           palette={backdropTarget.artworkPalette}
-          variant="backdrop"
+          variant={isMobile ? 'poster' : 'backdrop'}
           showTitleOnFallback={false}
           className={
-            lowPower ? '' : 'transition-opacity duration-[350ms] ease-[cubic-bezier(0.2,0,0,1)]'
+            lowPower
+              ? 'object-top'
+              : 'object-top transition-opacity duration-[220ms] ease-[cubic-bezier(0.2,0,0,1)]'
           }
         />
-        {/* Exact NuvioTV Modern multi-stop scrims blending into #0D0D0D */}
-        <div className="absolute inset-0 bg-gradient-to-t from-[#0D0D0D] via-[#0D0D0D]/55 to-[#0D0D0D]/15" />
-        <div className="absolute inset-0 bg-gradient-to-r from-[#0D0D0D] via-[#0D0D0D]/68 to-transparent" />
+        {/* Gradual dark bottom scrim blending into #090B10 (mobile) / #0D0D0D (TV) */}
+        <div className="absolute inset-0 bg-gradient-to-t from-[#090B10] via-[#090B10]/65 to-[#090B10]/15 md:from-[#0D0D0D] md:via-[#0D0D0D]/55 md:to-[#0D0D0D]/15" />
+        <div className="hidden md:block absolute inset-0 bg-gradient-to-r from-[#0D0D0D] via-[#0D0D0D]/68 to-transparent" />
       </div>
 
-      {/* Hero Content — exact NuvioTV 48px horizontal padding + floating sidebar clearance */}
-      <div className="relative z-10 w-full max-w-[1680px] mx-auto px-4 sm:px-10 md:pl-[104px] md:pr-12 pt-24 md:pt-16 pb-8 lg:pb-10">
+      {/* Hero Content — compact <=45% height on mobile, NuvioTV 48px horizontal padding + sidebar clearance on TV */}
+      <div className="relative z-10 w-full max-w-[1680px] mx-auto px-4 sm:px-10 md:pl-[104px] md:pr-12 pt-14 md:pt-16 pb-5 md:pb-8 lg:pb-10">
         <div className="max-w-2xl">
-          {/* Content Logo (exact NuvioTV 100px max-height, 40% max-width) or Inter Bold Display Title */}
+          {/* Logo OR legible Title — NEVER duplicated together */}
           {activeItem.logoUrl ? (
             <img
               src={activeItem.logoUrl}
               alt={activeItem.title}
-              className="max-h-[80px] sm:max-h-[100px] max-w-[72%] sm:max-w-[420px] w-auto object-contain mb-4 drop-shadow-[0_6px_24px_rgba(0,0,0,0.8)]"
+              className="max-h-[56px] sm:max-h-[80px] md:max-h-[100px] max-w-[70%] sm:max-w-[420px] w-auto object-contain mb-2.5 md:mb-4 drop-shadow-[0_6px_24px_rgba(0,0,0,0.8)]"
             />
           ) : (
             <h1
-              className="font-bold text-white tracking-[-0.02em] leading-[1.12] mb-3"
-              style={{ fontSize: 'clamp(1.95rem, 3.6vw, 3rem)', textWrap: 'balance' }}
+              className="font-semibold md:font-bold text-[#F7F9FC] md:text-white tracking-[-0.02em] leading-[1.12] mb-2 md:mb-3 line-clamp-2"
+              style={{
+                fontSize: isMobile ? 'clamp(1.65rem, 6vw, 2rem)' : 'clamp(1.95rem, 3.6vw, 3rem)',
+                textWrap: 'balance',
+              }}
             >
               {activeItem.title}
             </h1>
           )}
 
-          {/* Exact Nuvio Clean Metadata Strip */}
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] sm:text-[14px] font-medium text-[#B3B3B3] mb-3">
-            <span className="text-white font-semibold">
+          {/* Single brief metadata row */}
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] sm:text-[14px] font-medium text-[#BCC5D2] md:text-[#B3B3B3] mb-3">
+            <span className="text-[#F7F9FC] md:text-white font-semibold">
               {activeItem.kind === 'series' ? 'Serie' : 'Película'}
             </span>
             {activeItem.year > 1900 && (
@@ -199,13 +208,15 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
             {activeItem.genres.length > 0 && (
               <>
                 <span aria-hidden="true" className="text-[#808080]">·</span>
-                <span className="text-[#B3B3B3]">{activeItem.genres.slice(0, 3).join(' · ')}</span>
+                <span className="text-[#BCC5D2] md:text-[#B3B3B3]">
+                  {activeItem.genres.slice(0, isMobile ? 2 : 3).join(' · ')}
+                </span>
               </>
             )}
             {isWatched && (
               <>
                 <span aria-hidden="true" className="text-[#808080]">·</span>
-                <span className="inline-flex items-center gap-1 text-white font-semibold">
+                <span className="inline-flex items-center gap-1 text-[#65D6A3] md:text-white font-semibold">
                   <Check className="w-3.5 h-3.5 stroke-[2.5]" />
                   <span>Vista</span>
                 </span>
@@ -213,21 +224,21 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
             )}
           </div>
 
-          {activeItem.synopsis && (
+          {!isMobile && activeItem.synopsis && (
             <p className="text-[14px] sm:text-[15px] text-[#B3B3B3] leading-[1.45] line-clamp-3 mb-5 max-w-xl">
               {activeItem.synopsis}
             </p>
           )}
 
-          {/* Nuvio Action Row: Solid Pure White Primary CTA + Translucent Monochrome Secondary Buttons */}
+          {/* Action Row: Crisp #F7F9FC CTA (48px, radius 12px) + Secondary Mi lista */}
           <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
             {recommended ? (
               <button
                 type="button"
                 data-focusable="true"
                 onClick={() => onPlay(activeItem, recommended)}
-                className={`min-h-[44px] inline-flex items-center justify-center gap-2.5 px-6 py-2.5 bg-white text-[#0D0D0D] font-semibold text-[14px] hover:bg-white/90 transition-all duration-[180ms] ease-[cubic-bezier(0.2,0,0,1)] whitespace-nowrap shrink-0 cursor-pointer ${
-                  isMobile ? 'rounded-full flex-1 sm:flex-initial' : 'rounded-[12px]'
+                className={`min-h-[48px] inline-flex items-center justify-center gap-2.5 px-6 py-2.5 rounded-[12px] bg-[#F7F9FC] md:bg-white text-[#10141C] md:text-[#0D0D0D] font-semibold text-[15px] md:text-[14px] hover:bg-white/90 transition-all duration-[180ms] ease-[cubic-bezier(0.2,0,0,1)] whitespace-nowrap shrink-0 cursor-pointer ${
+                  isMobile ? 'flex-1 sm:flex-initial' : ''
                 }`}
               >
                 <Play className="w-4 h-4 fill-current" />
@@ -238,8 +249,8 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
                 type="button"
                 data-focusable="true"
                 onClick={() => onOpenDetail(activeItem)}
-                className={`min-h-[44px] inline-flex items-center justify-center gap-2 px-6 py-2.5 bg-white text-[#0D0D0D] font-semibold text-[14px] hover:bg-white/90 transition-all duration-[180ms] ease-[cubic-bezier(0.2,0,0,1)] whitespace-nowrap shrink-0 cursor-pointer ${
-                  isMobile ? 'rounded-full flex-1 sm:flex-initial' : 'rounded-[12px]'
+                className={`min-h-[48px] inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-[12px] bg-[#F7F9FC] md:bg-white text-[#10141C] md:text-[#0D0D0D] font-semibold text-[15px] md:text-[14px] hover:bg-white/90 transition-all duration-[180ms] ease-[cubic-bezier(0.2,0,0,1)] whitespace-nowrap shrink-0 cursor-pointer ${
+                  isMobile ? 'flex-1 sm:flex-initial' : ''
                 }`}
               >
                 <Layers className="w-4 h-4" />
@@ -251,54 +262,60 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
               type="button"
               data-focusable="true"
               onClick={() => toggleWatchlist(activeItem.id)}
-              className={`min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 backdrop-blur-xl border font-medium text-[14px] transition-all duration-[180ms] whitespace-nowrap shrink-0 cursor-pointer ${
-                isMobile ? 'rounded-full' : 'rounded-[12px]'
-              } ${
+              className={`min-h-[48px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[12px] backdrop-blur-xl border font-medium text-[14px] transition-all duration-[180ms] whitespace-nowrap shrink-0 cursor-pointer ${
                 inWatchlist
-                  ? 'bg-[#303030] border-white/35 text-white'
-                  : 'bg-[#242424]/85 border-white/[0.12] text-white hover:bg-[#303030]'
+                  ? 'bg-[#202632] md:bg-[#303030] border-[#8CCAFF]/60 md:border-white/35 text-[#F7F9FC]'
+                  : 'bg-[#141821]/90 md:bg-[#242424]/85 border-[#303846] md:border-white/[0.12] text-[#F7F9FC] hover:bg-[#202632] md:hover:bg-[#303030]'
               }`}
             >
-              {inWatchlist ? <Check className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+              {inWatchlist ? <Check className="w-4 h-4 text-[#8CCAFF] md:text-white" /> : <Plus className="w-4 h-4" />}
               <span>{inWatchlist ? 'En Mi lista' : 'Mi lista'}</span>
             </button>
 
-            <button
-              type="button"
-              data-focusable="true"
-              onClick={() => onOpenDetail(activeItem)}
-              className={`min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 bg-[#1A1A1A]/85 hover:bg-[#303030] text-[#B3B3B3] hover:text-white border border-white/[0.1] font-medium text-[14px] transition-all duration-[180ms] whitespace-nowrap shrink-0 cursor-pointer ${
-                isMobile ? 'rounded-full' : 'rounded-[12px]'
-              }`}
-            >
-              <Info className="w-4 h-4" />
-              <span>Detalles</span>
-            </button>
+            {!isMobile && (
+              <button
+                type="button"
+                data-focusable="true"
+                onClick={() => onOpenDetail(activeItem)}
+                className="min-h-[48px] inline-flex items-center gap-2 px-4 py-2.5 rounded-[12px] bg-[#1A1A1A]/85 hover:bg-[#303030] text-[#B3B3B3] hover:text-white border border-white/[0.1] font-medium text-[14px] transition-all duration-[180ms] whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Info className="w-4 h-4" />
+                <span>Detalles</span>
+              </button>
+            )}
           </div>
 
-          {/* Discreet OmniStream Native Availability & Auto-Recommendation Line */}
+          {/* Real availability & recommendation summary (or explicit reason if no valid Castilian source) */}
           {(availableProvidersLabel || decision.recommendationText) && (
-            <div className="mt-3.5 text-[12px] flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[#B3B3B3]">
-              {availableProvidersLabel && (
-                <span className="font-medium text-white/85">{availableProvidersLabel}</span>
-              )}
-              {availableProvidersLabel && decision.recommendationText && (
-                <span aria-hidden="true" className="text-[#808080]">•</span>
-              )}
+            <div className="mt-2.5 md:mt-3.5 text-[12px] sm:text-[13px] flex flex-wrap items-center gap-x-2 gap-y-1 text-[#BCC5D2] md:text-[#B3B3B3]">
               {decision.status === 'ready' ? (
-                <span className="text-[#B3B3B3] font-medium">{decision.recommendationText}</span>
-              ) : decision.status === 'no_confirmed_castilian' ? (
-                <span className="inline-flex items-center gap-1.5 text-amber-300">
-                  <AlertCircle className="w-3.5 h-3.5" />
-                  <span>{decision.recommendationText}</span>
+                <span className="text-[#F7F9FC]/90 md:text-[#B3B3B3] font-medium">
+                  {decision.recommendationText}
                 </span>
-              ) : null}
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onOpenDetail(activeItem)}
+                  className="inline-flex items-center gap-1.5 text-[#FFD080] hover:underline text-left cursor-pointer"
+                >
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {decision.recommendationText || 'Sin fuente apta en castellano — tocar para ver detalles'}
+                  </span>
+                </button>
+              )}
+              {availableProvidersLabel && decision.status === 'ready' && (
+                <>
+                  <span aria-hidden="true" className="text-[#808080]">·</span>
+                  <span className="text-[#BCC5D2] md:text-white/80">{availableProvidersLabel}</span>
+                </>
+              )}
             </div>
           )}
         </div>
 
-        {/* Minimal Nuvio Slide Indicators (hidden while inspecting a focused carousel poster) */}
-        {!focusedItem && items.length > 1 && (
+        {/* Minimal Slide Indicators (desktop/TV or non-focused) */}
+        {!focusedItem && !isMobile && items.length > 1 && (
           <div className="mt-6 flex items-center justify-between gap-4">
             <div className="flex items-center gap-1.5">
               {items.slice(0, 5).map((item, idx) => (

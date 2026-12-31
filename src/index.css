@@ -31,6 +31,20 @@
   --nuvio-ease: cubic-bezier(0.2, 0, 0, 1);
   --nuvio-duration-fast: 150ms;
   --nuvio-duration-normal: 220ms;
+  /* Centralized Mobile & EPG Semantic Tokens */
+  --omni-mobile-bg: #090B10;
+  --omni-mobile-surface: #141821;
+  --omni-mobile-panel: #202632;
+  --omni-mobile-separator: #303846;
+  --omni-mobile-text: #F7F9FC;
+  --omni-mobile-text-secondary: #BCC5D2;
+  --omni-mobile-cta-bg: #F7F9FC;
+  --omni-mobile-cta-text: #10141C;
+  --omni-mobile-accent: #8CCAFF;
+  --omni-epg-amber: #FFBE45;
+  --omni-status-success: #65D6A3;
+  --omni-status-warning: #FFD080;
+  --omni-status-error: #FF9292;
 }
 
 @layer base {
@@ -44,19 +58,24 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
+  html[data-platform="mobile"] {
+    background-color: #090B10;
+    color: #F7F9FC;
+  }
+
   h1, h2, h3, h4, .font-display {
     font-family: var(--font-display);
   }
 
-  /* Exact NuvioTV White Theme focus ring (2px crisp white border + soft glow) */
+  /* Crisp light focus ring */
   *:focus-visible {
-    outline: 2px solid #FFFFFF;
+    outline: 3px solid #F7F9FC;
     outline-offset: 2px;
   }
 }
 
 /* ============================================================================
-   NuvioTV Modern 10-foot UI (1920x1080 & 3840x2160) focus & overscan rules
+   NuvioTV Modern 10-foot UI (960x540 dp / 1080p / 4K) focus & overscan rules
    ============================================================================ */
 html[data-platform="tv"] {
   font-size: 16px;
@@ -69,18 +88,18 @@ html[data-platform="tv"] {
 }
 
 html[data-platform="tv"] .tv-overscan-root {
-  padding-right: 24px;
-  padding-bottom: 24px;
+  padding-right: 32px;
+  padding-bottom: 32px;
 }
 
 html[data-platform="tv"] *:focus,
 html[data-platform="tv"] *:focus-visible {
-  outline: 2px solid #FFFFFF !important;
+  outline: 3px solid #FFFFFF !important;
   outline-offset: 2px;
   box-shadow: 0 0 0 5px rgba(255, 255, 255, 0.16);
-  transition: transform 220ms cubic-bezier(0.2, 0, 0, 1),
-    box-shadow 220ms cubic-bezier(0.2, 0, 0, 1),
-    border-color 220ms cubic-bezier(0.2, 0, 0, 1);
+  transition: transform 200ms cubic-bezier(0.2, 0, 0, 1),
+    box-shadow 200ms cubic-bezier(0.2, 0, 0, 1),
+    border-color 200ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 html[data-platform="tv"] button:focus,
@@ -92,8 +111,8 @@ html[data-platform="tv"] [data-focusable="true"]:focus {
 [data-plex-live="true"] *:focus-visible,
 html[data-platform="tv"] [data-plex-live="true"] *:focus,
 html[data-platform="tv"] [data-plex-live="true"] *:focus-visible {
-  outline: 2px solid #F59E0B !important;
-  box-shadow: 0 0 0 5px rgba(245, 158, 11, 0.22);
+  outline: 3px solid #FFBE45 !important;
+  box-shadow: 0 0 0 5px rgba(255, 190, 69, 0.24);
 }
 
 /* Zero hover dependency on Android TV / Google TV */
@@ -102,7 +121,7 @@ html[data-platform="tv"] .group:focus-within .group-hover\:opacity-100 {
 }
 
 /* ============================================================================
-   NuvioMobile safe-area clearance for Floating Glass Capsule Bottom Bar
+   Mobile safe-area clearance for Bottom Navigation Bar
    ============================================================================ */
 html[data-platform="mobile"] .mobile-safe-root {
   padding-bottom: calc(5.75rem + env(safe-area-inset-bottom, 0px));

@@ -1,0 +1,115 @@
+GOOGLE AI STUDIO  /  CORRECCIÓN DE PLEX Y REDISEÑO ANDROID
+
+Actúa sobre el proyecto abierto. Lee el PDF Referencias_Android.pdf adjunto. Sus siete imágenes orientan la composición. Si no puedes verlo, sigue las especificaciones siguientes y deja la comparación visual pendiente. Las imágenes son referencias de distintas versiones, no recursos que debas empaquetar.
+
+OBJETIVO Y ORDEN
+Primero reproduce, diagnostica y corrige la pérdida de catálogo al añadir Plex. Después aplica el rediseño móvil y ajusta TV sin perder funciones. Implementa y ejecuta pruebas en el proyecto. No te quedes en un plan. Trabaja por cambios pequeños y reversibles. Guarda el estado inicial y respeta los cambios sin confirmar. Lee PROJECT_STATUS.md y NUVIO_INTEGRATION.md si existen. Identifica qué código procede realmente de Nuvio y la versión utilizada. Mantén nombre, identificador de aplicación, firma, datos, opciones, conexiones y migraciones. No reemplaces el repositorio ni publiques.
+
+Conserva Android móvil y Android TV/Google TV, Chromecast 4K como referencia, Plex propio y compartido, complementos Stremio, IPTV M3U/Xtream con directo, EPG y VOD, catálogo común, unificación por episodio, progreso, favoritos, ajustes, asociaciones manuales, correcciones de idioma, QR y exportación si existen. No añadas un servidor de vídeo, una cuenta nueva, IA en ejecución ni servicios de pago. Si el proyecto es web, corrige primero su integración existente. No simules una compilación Android ni destruyas el proyecto para migrar.
+
+01 / PLEX. REPRODUCIR EL PROBLEMA ANTES DE TOCAR LA INTERFAZ
+
+El usuario ve películas o series en Plex que no aparecen en esta aplicación. Aún no conocemos el punto de pérdida. No declares una causa hasta demostrarla. Selecciona la misma cuenta, usuario de Plex Home, servidor, biblioteca, tipo de contenido y alcance de permisos en ambos clientes. Compara contra la vista completa de la biblioteca de Plex, sin filtros, no contra sus recomendaciones. No accedas a bibliotecas no autorizadas ni amplíes permisos.
+
+Traza el recorrido completo en el código real. Localiza la vinculación, selección y persistencia de bibliotecas, API, paginador, conversor, base local, unificación, filtros, consulta, buscador y listado final. Si reutilizas NuvioTV, examina PlexProvider.kt y PlexMapper.kt o sus equivalentes en la versión integrada. Compara libraryPage, externalIdIndex, búsquedas limitadas y resumeItems con sus consumidores. No utilices sugerencias, filas de inicio, búsquedas por texto ni un índice solo de IDs externos como inventario completo.
+
+Para cada servidor y biblioteca muestra un diagnóstico local por tipo, con unidades separadas para películas, series, temporadas y episodios. Incluye servidor accesible, biblioteca seleccionada, total comunicado si existe, registros recibidos, claves únicas, duplicados de página, descartados con motivo, guardados, vinculados a fichas, visibles sin filtros, ocultos por cada filtro, pendientes y errores. No sumes episodios como si fueran series. No compares el número de fichas unificadas con el de fuentes Plex.
+
+Calcula diferencias de conjuntos, no solo contadores. Busca claves que llegan de Plex y desaparecen al convertir, guardar, unir o presentar. Busca también claves antiguas sin correspondencia. Si un título se conoce en Plex pero falta en la app, permite introducirlo en Diagnóstico > Localizar título y mostrar el último paso en el que aparece. Hazlo localmente. Anonimiza los informes exportados y nunca incluyas tokens, URLs privadas ni historial personal.
+
+02 / PLEX. COMPROBAR Y CORREGIR ESTAS CAUSAS
+
+A. Conexión y selección
+Enumera servidores propios y compartidos accesibles. Distingue usuario de Plex Home, identidad de servidor y biblioteca. No te quedes con el primer servidor, la primera sección ni una biblioteca llamada literalmente Películas o Series. Reconoce el tipo declarado aunque se llame Cine familiar, Documentales o Anime. Consulta /library/sections en cada servidor y compara lo devuelto con las preferencias guardadas. Si aparecen nuevas bibliotecas, ofrécelas sin activar las excluidas expresamente. Distingue sin permisos, no seleccionada, no soportada, vacía, sin conexión e importación incompleta. Si hay bibliotecas de vídeos personales, indica su compatibilidad real y conserva las entradas reproducibles aunque carezcan de metadatos externos. No mezcles música o fotos con cine.
+
+B. Paginación íntegra
+Revisa la documentación de la versión del servidor en https://developer.plex.tv/pms/
+En secciones compatibles usa /library/sections/{key}/all con parámetros del tipo correcto. Solicita páginas con X-Plex-Container-Start y X-Plex-Container-Size según la API utilizada. Empieza en 0. Lee MediaContainer.offset, size, totalSize y elementos recibidos cuando existan. Un tamaño inicial razonable son 100 registros, configurable para pruebas. Avanza por registros brutos realmente recibidos, antes de mapNotNull, filtros o deduplicación. No avances por el tamaño solicitado si Plex lo recorta. No termines porque una página sea menor de lo pedido si queda contenido. Sin total fiable, continúa hasta agotamiento comprobado. Detecta páginas repetidas, ausencia de avance, respuestas truncadas y totales que cambian. Si recibes una página vacía antes de completar el total, reintenta con límite y marca incompleta la sincronización si persiste. Evita bucles. Usa orden estable admitido por el servidor y reconcilia cambios concurrentes al finalizar.
+
+Busca límites accidentales en take, limit, consultas SQL, topes de carruseles, cursores y estados de Compose. Separa el tamaño de las filas de Inicio de la lista completa. En series comprueba temporadas y episodios, especiales, episodios dobles y títulos sin identificador externo. Obtén detalles por lotes o al abrir una serie. Distingue episodios pendientes de indexar de episodios realmente ausentes.
+
+C. Identidad, almacenamiento y coincidencias
+Aísla el índice por cuenta y usuario. Dentro de ese ámbito identifica la fuente Plex por machineIdentifier y ratingKey, conserva sectionKey y las relaciones padre/hijo. No uses solo ratingKey entre servidores, título, URL, portada o TMDB como clave primaria. Conserva todas las versiones Media y Part. Una edición distinta debe poder elegirse. Importa aunque falte Guid externo, año, póster, audio regional o sinopsis. Muestra título original y una portada provisional si es necesario. Si falta una clave imprescindible, registra la entrada pendiente de reparar y su motivo.
+
+Usa IDs externos con su tipo de obra cuando estén disponibles. Si faltan, compara título en castellano y original, año, duración, director y orden de episodios. Usa carátulas solo como evidencia auxiliar. Ante datos contradictorios mantén las entradas separadas. Conserva asociaciones manuales y permite deshacerlas. Una unión con IPTV o Stremio nunca debe borrar la fuente Plex. Al filtrar por Plex debe aparecer la obra aunque la imagen o la ficha proceda de otro proveedor. Evita INNER JOIN obligatorios sobre metadatos opcionales, pistas o coincidencias externas.
+
+D. Separar catálogo, idioma y reproducción
+Incorpora todas las obras autorizadas de las bibliotecas elegidas al índice. La preferencia de castellano controla qué se reproduce automáticamente. No elimines registros por idioma o por falta de verificación. Mantén la preferencia actual del usuario en Inicio. En Películas y Series añade acceso a «Plex · Biblioteca completa», con filtros visibles «Todo el catálogo», «Castellano confirmado» y «Pendiente de verificar». El primero permite localizar también títulos sin pista válida, con su motivo. No cambies silenciosamente los filtros guardados.
+
+Si el listado carece de pistas, consulta el detalle y las versiones al abrir la ficha o reproducir. Una película multiaudio es válida si existe pista es-ES seleccionable. No asumas que spa, es o Spanish garantizan España. Respeta las confirmaciones manuales salvo contradicción real. No reproduzcas audio latino, inglés o desconocido automáticamente. Sin castellano, conserva la ficha, explica el motivo y ofrece «Revisar fuentes».
+
+E. Actualización fiable
+Muestra primero la caché del usuario actual. Comprueba novedades en cada apertura o regreso al primer plano sin duplicar trabajos en curso. Actualiza por servidor y biblioteca de forma incremental y realiza una reconciliación completa acotada al conectar Plex, tras corregir el fallo y mediante «Revisar biblioteca». Si faltan entradas antiguas evita depender solo de addedAt o de la última sincronización. No desmontes la lista mientras se actualiza.
+
+Usa una generación temporal por biblioteca y confirma el resultado únicamente cuando se complete. Ante timeout, página fallida o servidor apagado conserva el último catálogo válido y marca su estado. Si se revoca acceso, oculta de inmediato los datos afectados y respeta la autorización. No confundas revocación con desconexión. Retira solo vínculos obsoletos confirmados. Conserva otras fuentes, favoritos y progreso. No pidas al usuario borrar los datos o reinstalar como primera medida.
+
+03 / REPRODUCCIÓN EN UNA PULSACIÓN
+
+Mantén la jerarquía estricta Plex, después IPTV VOD y después Stremio. Filtra primero por permisos, mismo episodio y edición, castellano confirmado, compatibilidad y reproducción viable. Dentro de cada proveedor elige la mejor calidad compatible, 4K, 1080p, 720p y después inferiores. Plex 720p válido gana a IPTV 4K. Una ficha de catálogo de Stremio no garantiza una fuente. Verifica los enlaces solo cuando sean necesarios. No esperes a que respondan todos los complementos si ya hay Plex válido.
+
+Muestra «Reproducir» o «Continuar» y debajo un resumen real como «Plex · 1080p · Castellano». «Ver fuentes» abre un panel con servidor, calidad, pista, estado y motivo de recomendación o descarte. En una serie calcula por episodio. Si falla, prueba otra versión del mismo proveedor y después el siguiente, con reintentos limitados. Mantén la posición solo en ediciones equivalentes. No cambies una reproducción estable porque reaparezca Plex. Subtítulos desactivados de inicio. No actives P2P ni Debrid. Un solo reproductor activo, sin conexiones IPTV especulativas.
+
+04 / DISEÑO. DIRECCIÓN GENERAL
+
+El cambio visual afecta sobre todo al móvil. Mantén Nuvio Modern en Android TV y Plex Live TV en la guía. Usa el código compatible ya integrado y conserva sus avisos de licencia. Respeta la marca de la app. Las medidas y colores siguientes son propuestas de diseño, no valores extraídos de los originales. Usa las referencias para la composición, con componentes Android nativos si la arquitectura lo permite. No insertes las capturas como fondos de pantallas ni incorpores recursos de terceros sin autorización.
+
+Sistema visual centralizado en tema, espaciado, tipografía, formas y estados. Fondo #090B10, superficie #141821, panel elevado #202632, separador #303846. Texto principal #F7F9FC, secundario #BCC5D2. Acción principal clara #F7F9FC con texto #10141C. Azul #8CCAFF para indicador activo y progreso. Reserva ámbar #FFBE45 para EPG, con texto oscuro. Éxito #65D6A3, aviso #FFD080 y error #FF9292 con icono y texto. No uses color como única señal. Contraste objetivo 4,5 a 1 para texto normal y 3 a 1 para texto grande y elementos interactivos. Verifica contraste sobre imágenes reales.
+
+Usa Roboto o la fuente legible ya incluida. En móvil, títulos destacados 28–32 sp seminegrita, secciones 20–22 sp, cuerpo 16 sp, metadatos 14 sp, etiquetas 12–14 sp. Escala con ajustes del sistema, sin recortes. Márgenes 16 dp, 24 en pantallas amplias, separaciones 4/8/12/16/24 dp. Iconos de una familia de 22–24 dp, objetivos táctiles mínimos de 48 dp. Botones de 48–52 dp de alto, radio 12 dp, texto en estilo frase. Portadas con radio 8 dp y paneles 16 dp. Evita paneles dentro de paneles, sombras fuertes, publicidad, iconos decorativos y gradientes de colores detrás de cada sección.
+
+05 / MÓVIL. PANTALLAS Y GESTOS
+
+Inicio. Barra superior con marca propia y acceso a Ajustes. Filtros «Todo», «Películas», «Series» y «Géneros». Destacado cinematográfico inspirado en Netflix, con imagen adaptada a vertical, título o logotipo legible y una fila breve de datos. No muestres a la vez logotipo y título duplicado. Ocupa como máximo el 45 % del alto útil en móvil estándar y menos en compacto para mostrar parte de «Continuar viendo» sin deslizar. Oscurece gradualmente la zona inferior y respeta caras y textos. Sin tráiler automático. Botón blanco con triángulo y «Reproducir» o «Continuar», secundario «Mi lista» con estado añadido. Si no hay fuente apta, permite abrir la ficha y explica por qué.
+
+Carruseles Nuvio. «Continuar viendo» horizontal 16:9 con posición, tiempo restante y episodio. Después «Próximos episodios», «Añadido recientemente», «Películas», «Series» y filas existentes configurables. Carátulas 2:3 de unos 108–120 dp en 360 dp de ancho, con 10–12 dp entre ellas y parte de la siguiente visible. Mostrar «Ver todo» con listado paginado y orden alfabético. Ocultar filas vacías. Pulsación abre ficha, pulsación larga muestra acciones también accesibles por menú. Restaurar desplazamiento y filtros al volver.
+
+Proveedores. Una fila compacta inspirada en los accesos de Disney+ con «Todos», «Plex», «IPTV» y «Stremio», desplazable si hace falta. Utiliza nombres o iconos autorizados, selección visible y acción para limpiar. Un filtro cambia la vista, no el orden global de reproducción. Al entrar en Plex muestra sus bibliotecas seleccionadas y un acceso al inventario completo. Distingue «Sin conexión» de «Sin títulos».
+
+Navegación inferior. Inicio, Buscar, TV, Mi lista y Ajustes, con icono y texto. Mantén Películas y Series accesibles a una pulsación desde Inicio. Conserva las secciones anteriores y sus rutas profundas. No añadas dos barras inferiores. Respeta áreas del sistema, teclado y gesto Atrás.
+
+Buscar. Campo con borrado, voz si está disponible y búsquedas recientes eliminables. Resultados locales inmediatos y remotos progresivos sin saltos al actualizar. Tolerar tildes, títulos alternativos y errores leves. Filtros por tipo, proveedor, género, fecha, resolución e idioma. Si un filtro deja cero resultados, indica qué filtro está activo y ofrece «Quitar filtros». Una obra, una ficha.
+
+Ficha. Imagen 16:9 con degradado, volver, título, año, duración, género, edad y sinopsis expandible. Acción principal siempre fácil de localizar. Inspiración Google TV para la fila «Disponible en» con proveedores y estado. Distingue «Recomendada», «Pendiente», «Sin conexión» y «Sin castellano». Temporadas en selector, episodios con miniatura, título, progreso y fuentes. Incluye reparto y relacionados solo si hay datos. Permite «Corregir identificación» dentro de Más. Mantén visibles los títulos sin carátula.
+
+Reproductor. Fondo negro, controles legibles que desaparecen al reproducir, saltos de 10 s, progreso, tiempo restante, audio, subtítulos, fuente, ajuste de pantalla y siguiente episodio. Conserva el resto de ajustes en Más. En horizontal evita recortes, respeta rotación y Picture in Picture cuando sea compatible. Si hay un error, ofrece «Reintentar» y «Ver fuentes».
+
+06 / TELEVISIÓN Y DIRECTO
+
+TV Android. Conserva el diseño Modern de Nuvio, con fondo panorámico y degradado lateral, navegación original y acceso TV integrado. Trabaja sobre una referencia 960 × 540 dp adaptable, con márgenes seguros de 32–48 dp y textos legibles a distancia. Foco con borde claro de 3 dp y escala suave de 1,04 sin recortar portadas. Distingue foco, selección y contenido reproduciéndose. D-pad, aceptar, volver, pulsación larga y teclas multimedia. Restaurar fila, columna y posición. Evitar saltos de foco al recibir nuevas páginas. Sin dependencia táctil.
+
+Directo móvil y TV. Alterna «Ahora» y «Guía». En TV usa la composición de Plex con información del programa enfocado en el tercio superior, logotipos fijos a la izquierda, horas arriba en intervalos de 30 minutos, bloques proporcionales, línea de hora actual y foco ámbar. En móvil reduce el detalle superior y ábrelo en panel al tocar. Desplazamiento horizontal del tiempo y vertical de canales. «Ir a ahora», fecha, grupos y favoritos siempre localizables. Permitir reproducir sin EPG. Navegar no cambia la emisión ni abre otra conexión. Reutiliza el reproductor para miniatura y pantalla completa.
+
+Conserva M3U, Xtream, XMLTV/GZIP, Europe/Madrid y cambios estacionales, asociaciones manuales, alternativas de canal, último canal y filtros de grupos. Mantén separado el directo del VOD. Al abrir una emisión identificada, permite «Ver en directo» y, si existe fuente equivalente, «Ver desde el principio» mediante VOD. No confundas con recuperación del proveedor.
+
+07 / AJUSTES. MENÚ COMPLETO
+
+En móvil, lista por secciones y subpantallas. En TV, categorías a la izquierda y opciones a la derecha. Cada fila lleva icono, título, resumen del valor actual y control adecuado. Interruptor solo para opciones binarias, selector para alternativas, flecha para navegación. Indica «Guardado» solo tras persistir. Coloca las acciones destructivas al final con confirmación. Mantén las opciones ya creadas aunque no aparezcan aquí.
+
+• Inicio y aspecto. Pantalla de entrada, orden y visibilidad de filas, tamaño de carteles, movimiento reducido, rendimiento y restaurar diseño.
+• Conexiones > Plex. Cuenta y usuario activos, servidores, acceso propio o compartido, conexión local o remota, bibliotecas con selección y recuentos, última actualización, probar, revisar biblioteca y desvincular. Muestra por biblioteca «Recibidos», «Guardados», «Visibles» y «Pendientes», con explicación de la unidad y acceso al detalle.
+• Conexiones > IPTV. Listas y proveedores, categorías independientes de directo, películas y series, EPG, horarios, favoritos, orden y comprobación.
+• Conexiones > Stremio. Complementos, capacidades, prioridad interna, diagnóstico, última respuesta y configuración segura.
+• Catálogo y búsqueda. Actualización, filtros persistentes, biblioteca completa, solo reproducibles, duplicados, coincidencias manuales, revisar entradas y reconstruir índice sin perder preferencias.
+• Reproducción. Prioridad visible Plex > IPTV > Stremio, calidad, castellano de España, subtítulos, búfer, salto, siguiente episodio, datos móviles e información técnica.
+• TV en directo. Último canal, favoritos, parrilla, zona horaria, guías, desfases y recordatorios.
+• Datos y dispositivos. Caché, historial, copia y restauración, vinculación segura por QR si ya existe. Separar «Limpiar imágenes» de «Borrar datos».
+• Diagnóstico y acerca de. Versión, estado de conexiones, localizar título, permisos, incidencias por proveedor, exportación anonimizada y licencias.
+
+08 / CALIDAD, SEGURIDAD Y ENTREGA
+
+Usa listas virtualizadas, claves estables, miniaturas ajustadas, caché limitada, cancelación de solicitudes obsoletas, animaciones de 150–220 ms y reducción de movimiento. Evita reordenar lo que se está mirando. Si falla una imagen, conserva título y acciones. Comprueba TalkBack, foco, escalado del texto y contraste. No guardes contraseñas o tokens en informes, capturas, URLs de diagnóstico ni copias sin cifrar. Respeta el aislamiento de cuentas y las reglas de red existentes. No desactives TLS.
+
+PRUEBAS DE ACEPTACIÓN
+1. Simula 253 películas en páginas de 100, 100 y 53. Comprueba la última por título y por clave. Repite con servidor que devuelve 40 aunque se soliciten 100, sin total, página repetida, fallo en página 2 y un registro inválido en mitad del lote. No perder el título siguiente ni vaciar la caché anterior.
+2. Dos servidores con ratingKey idéntica, varias bibliotecas, una compartida, una desmarcada, una vacía, una biblioteca renombrada y dos usuarios. Verifica separación y permisos tras cerrar y abrir.
+3. Película sin GUID, sin portada, sin año o con idioma genérico. Debe estar en Biblioteca completa. Nunca iniciar audio no confirmado. Comprueba una pista castellana secundaria.
+4. Dos remakes, una versión extendida y una obra en tres servicios. Mantener tres fuentes para una obra y conservar ediciones y remakes correctos. Plex 720p gana a IPTV 4K si es apto.
+5. Serie incompleta en Plex con episodios en IPTV y Stremio. Verificar por episodio y recuperar posición en la misma edición.
+6. Simular pérdida de red, reconexión, altas y bajas, sincronización interrumpida y reentrada. No mezclar perfiles ni perder datos personales.
+7. Renderizar Inicio, búsqueda, ficha, selector de fuentes, guía y Ajustes > Plex en móvil compacto y convencional, horizontal y TV 1080p y 4K si se dispone. Probar texto ampliado y recorrido completo con mando. Comprobar que se vuelve al mismo cartel.
+8. Compilar, ejecutar pruebas y lint con las herramientas del proyecto. Contrastar la biblioteca real antes y después si hay acceso autorizado. Un resultado simulado no valida la cuenta real.
+
+ENTREGA
+Muestra una tabla por biblioteca con antes y después, causa demostrada, cambio aplicado, pendientes y un ejemplo anonimizado de título recuperado. El criterio de éxito es cero claves autorizadas sin explicación entre el inventario completo y las fuentes locales, y acceso a cada título compatible desde su biblioteca. Si no hay sesión de Plex real, entrega el diagnóstico integrado y marca la paridad real como pendiente. No presentes una hipótesis como corrección comprobada.
+
+Actualiza PROJECT_STATUS.md y, cuando proceda, NUVIO_INTEGRATION.md. Resume archivos modificados, pruebas ejecutadas y resultados reales. Adjunta capturas comparables sin información privada y APK de prueba si puedes generarlo. Si una fase está bloqueada, completa las independientes. Empieza ahora por Plex y continúa con las pantallas.

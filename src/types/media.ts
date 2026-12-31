@@ -158,6 +158,111 @@ export interface StreamSource {
   magnetUrl?: string;
   stremioDeepLink?: string;
   streamTitle?: string;
+  /** Plex account + Plex Home user isolation key (never contains token) */
+  plexAccountScope?: string;
+  /** Plex server machineIdentifier */
+  plexMachineId?: string;
+  /** Plex item ratingKey */
+  plexRatingKey?: string;
+  /** Plex library section key & display title */
+  plexSectionKey?: string;
+  plexSectionTitle?: string;
+  /** Parent/grandparent keys for episodes & seasons */
+  plexParentRatingKey?: string;
+  plexGrandparentRatingKey?: string;
+  /** Specific Media.id + Part.id so multiple versions/editions coexist cleanly */
+  plexMediaId?: string;
+  plexPartId?: string;
+  /** Whether /all omitted Stream tracks and on-demand metadata check is pending */
+  tracksPendingHydration?: boolean;
+  /** Whether access to this source/section was revoked (401/403) */
+  revoked?: boolean;
+}
+
+export interface PlexSeriesMeta {
+  serverUrl: string;
+  plexToken: string;
+  machineId: string;
+  ratingKey: string;
+  sectionKey?: string;
+  sectionTitle?: string;
+  sourceId: string;
+  accountScope?: string;
+  serverName?: string;
+  episodesHydrated?: boolean;
+  episodesPending?: boolean;
+}
+
+export type PlexSectionStatus =
+  | 'ok'
+  | 'no_permissions'
+  | 'unselected'
+  | 'unsupported'
+  | 'empty'
+  | 'offline'
+  | 'incomplete';
+
+export interface PlexDiscardedRecord {
+  key: string;
+  title?: string;
+  reason: string;
+}
+
+export interface PlexLibraryDiagnostic {
+  accountScope: string;
+  serverId: string;
+  serverName: string;
+  machineIdentifier: string;
+  sectionKey: string;
+  sectionTitle: string;
+  sectionType: 'movie' | 'show' | 'artist' | 'photo' | 'home_video' | 'other';
+  /** Separate reporting units: never mix movies, series, seasons, episodes */
+  unit: 'películas' | 'series' | 'temporadas' | 'episodios' | 'vídeos personales' | 'no soportado';
+  owned: boolean;
+  serverReachable: boolean;
+  selected: boolean;
+  status: PlexSectionStatus;
+  statusDetail?: string;
+  reportedTotal?: number;
+  receivedRaw: number;
+  uniqueKeysCount: number;
+  pageDuplicates: number;
+  discarded: PlexDiscardedRecord[];
+  savedCount: number;
+  seasonsCount?: number;
+  episodesCount?: number;
+  pendingCount: number;
+  errors: string[];
+  receivedKeys: string[];
+  mappedKeys: string[];
+  savedKeys: string[];
+  receivedTitlesByKey?: Record<string, string>;
+  pagesFetched: number;
+  incomplete: boolean;
+  lastSyncedAt?: number;
+}
+
+export interface PlexServerLibraryPref {
+  sectionKey: string;
+  title: string;
+  type: 'movie' | 'show' | 'artist' | 'photo' | 'home_video' | 'other';
+  selected: boolean;
+  explicitlyExcluded?: boolean;
+  lastStatus?: PlexSectionStatus;
+}
+
+export interface PlexServerSyncReport {
+  accountScope: string;
+  serverId: string;
+  machineIdentifier: string;
+  serverName: string;
+  owned: boolean;
+  connectionType: 'https_direct' | 'https_relay' | 'http_local' | 'offline';
+  reachable: boolean;
+  revoked?: boolean;
+  libraries: PlexLibraryDiagnostic[];
+  lastSyncedAt: number;
+  errors: string[];
 }
 
 export interface Episode {
@@ -177,6 +282,9 @@ export interface Episode {
   sources: StreamSource[];
   introStartSec?: number;
   introEndSec?: number;
+  edition?: MediaEditionType;
+  editionLabel?: string;
+  plexCompositeKey?: string;
 }
 
 export interface SeasonSummary {
@@ -247,6 +355,16 @@ export interface MediaItem {
   matchLevel?: number;
   needsVerification?: boolean;
   xtreamSeriesMeta?: XtreamSeriesMeta;
+  plexSeriesMeta?: PlexSeriesMeta;
+  /** Account-scoped composite Plex key: accountScope::machineId::ratingKey */
+  plexCompositeKey?: string;
+  plexAccountScope?: string;
+  plexMachineId?: string;
+  plexRatingKey?: string;
+  plexSectionKey?: string;
+  plexSectionTitle?: string;
+  isPersonalVideo?: boolean;
+  pendingRepairReason?: string;
   sources: StreamSource[];
   seasons?: SeasonSummary[];
   loadedSeasonNumbers?: number[];
@@ -320,6 +438,8 @@ export interface SourceConfig {
   plexMovieCount?: number;
   plexSeriesCount?: number;
   plexConnectionKind?: 'https_direct' | 'https_relay' | 'http_local';
+  plexAccountScope?: string;
+  plexLibraries?: PlexServerLibraryPref[];
   // Stremio
   manifestUrl?: string;
   supportsStream?: boolean;
@@ -365,6 +485,7 @@ export interface PlexAccountState {
   activeHomeUserUuid?: string;
   activeHomeUserTitle?: string;
   homeUsers?: PlexHomeUserSummary[];
+  accountScope?: string;
   connectedAt: number;
   lastSyncedAt?: number;
 }
@@ -532,6 +653,7 @@ export interface PersistedState {
   preferredChannelVersion?: Record<string, string>;
   searchHistory?: string[];
   plexAccount?: PlexAccountState;
+  plexDiagnostics?: Record<string, PlexServerSyncReport>;
   stremioAccount?: StremioAccountState;
   lastChannelId?: string;
   previousChannelId?: string;

@@ -120,6 +120,10 @@ const OmniStreamShell: React.FC = () => {
   const [liveInitialMode, setLiveInitialMode] = useState<'epg' | 'now'>('epg');
   const [liveInitialChannelId, setLiveInitialChannelId] = useState<string | undefined>(undefined);
   const [liveInitialSourceId, setLiveInitialSourceId] = useState<string | undefined>(undefined);
+  const [libraryPlexShortcut, setLibraryPlexShortcut] = useState<{
+    enabled: boolean;
+    sectionKey?: string;
+  } | null>(null);
 
   // TV Pairing (/link?code=XXXXXX) & PIN gate
   const [pendingLinkCode, setPendingLinkCode] = useState<string | null>(() => readInitialLinkCode());
@@ -484,7 +488,7 @@ const OmniStreamShell: React.FC = () => {
 
   return (
     <div
-      className={`min-h-screen bg-[#0D0D0D] text-white relative overflow-x-hidden ${
+      className={`min-h-screen bg-[#090B10] md:bg-[#0D0D0D] text-[#F7F9FC] md:text-white relative overflow-x-hidden ${
         isTv ? 'tv-overscan-root' : ''
       } ${isMobile ? 'mobile-safe-root' : ''}`}
     >
@@ -522,6 +526,10 @@ const OmniStreamShell: React.FC = () => {
               setActiveTab('live');
             }}
             onSelectTab={handleSelectTab}
+            onOpenPlexFullLibrary={(kind, sectionKey) => {
+              setLibraryPlexShortcut({ enabled: true, sectionKey });
+              handleSelectTab(kind === 'series' ? 'series' : 'movies');
+            }}
             onOpenTmdbSettings={() => openSourcesModal('settings', true)}
             onAmbientChange={setAmbientColor}
           />
@@ -530,6 +538,8 @@ const OmniStreamShell: React.FC = () => {
         {activeTab === 'movies' && (
           <LibraryView
             kind="movie"
+            initialPlexFullLibrary={libraryPlexShortcut}
+            onConsumeInitialPlexShortcut={() => setLibraryPlexShortcut(null)}
             onSelectMedia={(item) => setDetailItem(item)}
             onPlayMedia={handlePlayMedia}
             onOpenUpcoming={() => setActiveTab('home')}
@@ -542,6 +552,8 @@ const OmniStreamShell: React.FC = () => {
         {activeTab === 'series' && (
           <LibraryView
             kind="series"
+            initialPlexFullLibrary={libraryPlexShortcut}
+            onConsumeInitialPlexShortcut={() => setLibraryPlexShortcut(null)}
             onSelectMedia={(item) => setDetailItem(item)}
             onPlayMedia={handlePlayMedia}
             onOpenUpcoming={() => setActiveTab('home')}

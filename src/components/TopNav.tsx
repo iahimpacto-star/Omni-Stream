@@ -329,39 +329,39 @@ export const TopNav: React.FC<TopNavProps> = ({
       )}
 
       {/* ====================================================================
-          NuvioMobile Minimal Top Header (Mobile & Narrow Viewports < md)
+          Mobile Top Header (#090B10 / #141821): Own Brand + Direct Settings Access
           ==================================================================== */}
       <header
-        className={`${isMobile ? 'flex' : 'flex md:hidden'} fixed top-0 inset-x-0 z-40 transition-all duration-[220ms] ${
+        className={`${isMobile ? 'flex' : 'flex md:hidden'} fixed top-0 inset-x-0 z-40 transition-all duration-[200ms] ${
           scrolled
-            ? 'bg-[#0D0D0D]/92 backdrop-blur-xl border-b border-white/[0.08] py-2.5'
-            : 'bg-gradient-to-b from-[#0D0D0D]/90 via-[#0D0D0D]/45 to-transparent py-3'
+            ? 'bg-[#090B10]/95 backdrop-blur-xl border-b border-[#303846] py-2'
+            : 'bg-gradient-to-b from-[#090B10]/92 via-[#090B10]/55 to-transparent py-2.5'
         }`}
-        style={{ paddingTop: 'max(0.65rem, env(safe-area-inset-top))' }}
+        style={{ paddingTop: 'max(0.5rem, env(safe-area-inset-top))' }}
       >
-        <div className="w-full px-4 flex items-center justify-between gap-3">
+        <div className="w-full px-4 flex items-center justify-between gap-2.5">
           {/* OmniStream Brand Mark */}
           <button
             type="button"
             onClick={() => onSelectTab('home')}
-            className="flex items-center gap-2 text-white font-bold text-[17px] tracking-tight whitespace-nowrap shrink-0 cursor-pointer"
+            className="min-h-[48px] flex items-center gap-2 text-[#F7F9FC] font-bold text-[17px] tracking-tight whitespace-nowrap shrink-0 cursor-pointer"
             aria-label={`Ir al inicio de ${state.settings.appName || 'OmniStream'}`}
           >
-            <span className="w-7 h-7 rounded-full bg-white text-[#0D0D0D] flex items-center justify-center font-extrabold text-xs">
+            <span className="w-7 h-7 rounded-full bg-[#F7F9FC] text-[#10141C] flex items-center justify-center font-extrabold text-xs">
               {(state.settings.appName || 'O')[0].toUpperCase()}
             </span>
             <span>{state.settings.appName || 'OmniStream'}</span>
           </button>
 
-          {/* Compact NuvioMobile Filter Pills for Películas / Series */}
+          {/* Direct 1-tap Películas / Series switches */}
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
             <button
               type="button"
               onClick={() => onSelectTab('movies')}
-              className={`px-3 py-1.5 rounded-full text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+              className={`min-h-[36px] px-3 py-1.5 rounded-[12px] text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
                 activeTab === 'movies'
-                  ? 'bg-white text-[#0D0D0D] font-semibold'
-                  : 'bg-[#1A1A1A]/85 text-[#B3B3B3] border border-white/[0.08]'
+                  ? 'bg-[#F7F9FC] text-[#10141C] font-semibold'
+                  : 'bg-[#141821]/90 text-[#BCC5D2] border border-[#303846]'
               }`}
             >
               Películas
@@ -369,26 +369,35 @@ export const TopNav: React.FC<TopNavProps> = ({
             <button
               type="button"
               onClick={() => onSelectTab('series')}
-              className={`px-3 py-1.5 rounded-full text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+              className={`min-h-[36px] px-3 py-1.5 rounded-[12px] text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
                 activeTab === 'series'
-                  ? 'bg-white text-[#0D0D0D] font-semibold'
-                  : 'bg-[#1A1A1A]/85 text-[#B3B3B3] border border-white/[0.08]'
+                  ? 'bg-[#F7F9FC] text-[#10141C] font-semibold'
+                  : 'bg-[#141821]/90 text-[#BCC5D2] border border-[#303846]'
               }`}
             >
               Series
             </button>
           </div>
 
-          {/* Right Quick Actions: Sync + Profile */}
-          <div className="flex items-center gap-1.5 shrink-0">
+          {/* Right Quick Actions: Sync + Direct Settings + Profile */}
+          <div className="flex items-center gap-1 shrink-0">
             {isBackgroundSyncing && (
               <span
                 aria-live="polite"
-                className="w-8 h-8 rounded-full bg-[#1A1A1A]/85 border border-white/[0.08] flex items-center justify-center"
+                className="w-9 h-9 rounded-[12px] bg-[#141821] border border-[#303846] flex items-center justify-center"
               >
-                <RefreshCw className="w-3.5 h-3.5 animate-spin text-white" />
+                <RefreshCw className="w-4 h-4 animate-spin text-[#8CCAFF]" />
               </span>
             )}
+
+            <button
+              type="button"
+              onClick={onOpenSources}
+              aria-label="Abrir Ajustes"
+              className="w-11 h-11 rounded-[12px] bg-[#141821]/90 border border-[#303846] flex items-center justify-center text-[#BCC5D2] hover:text-[#F7F9FC] cursor-pointer"
+            >
+              <Settings className="w-[20px] h-[20px]" />
+            </button>
 
             <div className="relative" ref={mobileMenuRef}>
               <button
@@ -396,10 +405,10 @@ export const TopNav: React.FC<TopNavProps> = ({
                 onClick={() => setProfileMenuOpen((v) => !v)}
                 aria-expanded={profileMenuOpen}
                 aria-label={`Perfil activo: ${activeProfile.name}`}
-                className="w-9 h-9 rounded-full bg-[#1A1A1A]/90 border border-white/[0.12] flex items-center justify-center cursor-pointer"
+                className="w-11 h-11 rounded-[12px] bg-[#141821]/90 border border-[#303846] flex items-center justify-center cursor-pointer"
               >
                 <span
-                  className="w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold text-[#0D0D0D]"
+                  className="w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold text-[#10141C]"
                   style={{ backgroundColor: activeProfile.avatarColor }}
                 >
                   {activeProfile.name[0]?.toUpperCase() || <User className="w-3.5 h-3.5" />}

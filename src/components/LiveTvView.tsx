@@ -162,6 +162,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [guideOffsetMinutes, setGuideOffsetMinutes] = useState(0);
   const [selectedDayOffset, setSelectedDayOffset] = useState(0);
+  const [mobileGuideDetailOpen, setMobileGuideDetailOpen] = useState(false);
 
   const dialTimerRef = useRef<number | null>(null);
   const channelListRef = useRef<HTMLDivElement | null>(null);
@@ -1403,60 +1404,69 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
           data-testid="plex-live-guide"
           className="max-w-[1640px] mx-auto px-3 sm:px-6 pt-4 space-y-4"
         >
-          {/* Plex Live TV Top Selected-Program Hero Info Banner (never auto-opens stream on focus) */}
+          {/* Plex Live TV Top Selected-Program Hero Info Banner (compact collapsible on mobile, top 1/3 on TV) */}
           {inspectChannel && (
             <section
               aria-label="Programa seleccionado en Guía TV"
-              className="rounded-2xl bg-[#161616] border border-white/[0.08] overflow-hidden"
+              className="rounded-[16px] bg-[#141821] md:bg-[#161616] border border-[#303846] md:border-white/[0.08] overflow-hidden"
             >
-              <div className="grid grid-cols-1 lg:grid-cols-[1fr_360px] gap-4 p-4 sm:p-5 items-center">
-                <div className="space-y-3 min-w-0">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <ChannelLogo
-                      name={inspectChannel.effectiveName}
-                      logo={inspectChannel.logo}
-                      color={inspectChannel.logoColor}
-                      size="md"
-                    />
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2 text-xs">
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#E5A00D]/20 text-amber-400 font-bold uppercase tracking-wider text-[10px]">
-                          EN DIRECTO
-                        </span>
-                        <span className="font-mono text-amber-400 font-semibold tabular-nums">
-                          {String(inspectChannel.effectiveNumber).padStart(2, '0')}
-                        </span>
-                        <span className="font-semibold text-white truncate">
-                          {inspectChannel.effectiveName}
-                        </span>
-                        <span className="text-[#808080]">·</span>
-                        <span className="text-[#B3B3B3] truncate">{inspectChannel.effectiveGroup}</span>
-                        <span className="text-[#808080]">·</span>
-                        <span className="font-mono text-[11px] text-[#B3B3B3]">{inspectChannel.quality}</span>
+              <div className="grid grid-cols-1 lg:grid-cols-[1fr_360px] gap-3 sm:gap-4 p-3.5 sm:p-5 items-center">
+                <div className="space-y-2.5 sm:space-y-3 min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <ChannelLogo
+                        name={inspectChannel.effectiveName}
+                        logo={inspectChannel.logo}
+                        color={inspectChannel.logoColor}
+                        size="md"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#FFBE45]/20 text-[#FFBE45] font-bold uppercase tracking-wider text-[10px]">
+                            EN DIRECTO
+                          </span>
+                          <span className="font-mono text-[#FFBE45] font-semibold tabular-nums">
+                            {String(inspectChannel.effectiveNumber).padStart(2, '0')}
+                          </span>
+                          <span className="font-semibold text-[#F7F9FC] truncate">
+                            {inspectChannel.effectiveName}
+                          </span>
+                          <span className="hidden sm:inline text-[#808080]">·</span>
+                          <span className="hidden sm:inline text-[#BCC5D2] truncate">{inspectChannel.effectiveGroup}</span>
+                          <span className="hidden sm:inline text-[#808080]">·</span>
+                          <span className="hidden sm:inline font-mono text-[11px] text-[#BCC5D2]">{inspectChannel.quality}</span>
+                        </div>
+                        <h2 className="font-display text-base sm:text-xl font-bold text-[#F7F9FC] mt-0.5 sm:mt-1 truncate">
+                          {activeProgram ? activeProgram.title : `${inspectChannel.effectiveName} · Emisión en directo`}
+                        </h2>
                       </div>
-                      <h2 className="font-display text-lg sm:text-xl font-bold text-white mt-1 truncate">
-                        {activeProgram ? activeProgram.title : `${inspectChannel.effectiveName} · Emisión en directo`}
-                      </h2>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => setMobileGuideDetailOpen((v) => !v)}
+                      className="lg:hidden min-h-[40px] px-3 rounded-[10px] bg-[#202632] border border-[#303846] text-xs font-semibold text-[#8CCAFF] shrink-0 cursor-pointer"
+                    >
+                      {mobileGuideDetailOpen ? 'Ocultar' : 'Detalle'}
+                    </button>
                   </div>
 
                   {activeProgram && (
-                    <div className="space-y-1.5">
-                      <div className="flex items-center gap-2.5 text-xs font-mono text-[#B3B3B3] tabular-nums">
-                        <span className="text-amber-400">
+                    <div className={`${mobileGuideDetailOpen ? 'block' : 'hidden lg:block'} space-y-1.5`}>
+                      <div className="flex items-center gap-2.5 text-xs font-mono text-[#BCC5D2] tabular-nums">
+                        <span className="text-[#FFBE45]">
                           {formatTimeMadrid(activeProgram.startTime)} – {formatTimeMadrid(activeProgram.endTime)}
                         </span>
                         {activeProgram.category && (
                           <>
                             <span className="text-[#666666]">·</span>
-                            <span className="font-sans text-[#B3B3B3]">{activeProgram.category}</span>
+                            <span className="font-sans text-[#BCC5D2]">{activeProgram.category}</span>
                           </>
                         )}
                       </div>
                       {activeProgram.startTime <= nowMs && activeProgram.endTime > nowMs && (
                         <div className="max-w-md h-1.5 rounded-full bg-white/[0.12] overflow-hidden">
                           <div
-                            className="h-full bg-[#E5A00D] rounded-full"
+                            className="h-full bg-[#FFBE45] rounded-full"
                             style={{
                               width: `${Math.min(
                                 100,
@@ -1472,7 +1482,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                         </div>
                       )}
                       {activeProgram.description && (
-                        <p className="text-xs sm:text-sm text-[#B3B3B3] leading-relaxed line-clamp-2 max-w-3xl">
+                        <p className="text-xs sm:text-sm text-[#BCC5D2] leading-relaxed line-clamp-2 max-w-3xl">
                           {activeProgram.description}
                         </p>
                       )}
@@ -1640,10 +1650,10 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                   setSelectedDayOffset(0);
                   setGuideOffsetMinutes(0);
                 }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#242424] hover:bg-[#303030] text-xs font-semibold text-white cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#202632] md:bg-[#242424] hover:bg-[#303030] border border-[#303846] md:border-transparent text-xs font-semibold text-[#F7F9FC] cursor-pointer"
               >
-                <RotateCcw className="w-3.5 h-3.5 text-amber-400" />
-                <span>Ahora</span>
+                <RotateCcw className="w-3.5 h-3.5 text-[#FFBE45]" />
+                <span>Ir a ahora</span>
               </button>
               <button
                 type="button"
@@ -1679,7 +1689,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                       <div
                         aria-hidden="true"
                         style={{ left: `${nowIndicatorLeftPx}px` }}
-                        className="pointer-events-none absolute top-1.5 -translate-x-1/2 px-1.5 py-0.5 rounded bg-[#E5A00D] text-[#0D0D0D] font-mono text-[10px] font-bold tabular-nums z-30"
+                        className="pointer-events-none absolute top-1.5 -translate-x-1/2 px-1.5 py-0.5 rounded bg-[#FFBE45] text-[#090B10] font-mono text-[10px] font-bold tabular-nums z-30"
                       >
                         {formatTimeMadrid(nowMs)}
                       </div>
@@ -1693,7 +1703,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                     <div
                       aria-hidden="true"
                       style={{ left: `${250 + nowIndicatorLeftPx}px` }}
-                      className="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-[#E5A00D] z-20"
+                      className="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-[#FFBE45] z-20"
                     />
                   )}
 
@@ -1789,10 +1799,10 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                                   style={{ left: `${leftPx + 2}px`, width: `${widthPx}px` }}
                                   className={`absolute top-1 bottom-1 rounded-lg px-3 text-left border overflow-hidden transition-colors cursor-pointer flex flex-col justify-center ${
                                     isProgFocused
-                                      ? 'bg-amber-400 text-[#0D0D0D] border-amber-300 z-10'
+                                      ? 'bg-[#FFBE45] text-[#090B10] border-[#FFBE45] z-10'
                                       : isLiveNow
-                                        ? 'bg-[#242424] border-amber-400/40 text-white hover:border-amber-400'
-                                        : 'bg-[#1A1A1A] border-white/[0.06] text-[#B3B3B3] hover:border-amber-400/70 hover:text-white'
+                                        ? 'bg-[#202632] md:bg-[#242424] border-[#FFBE45]/45 text-white hover:border-[#FFBE45]'
+                                        : 'bg-[#141821] md:bg-[#1A1A1A] border-white/[0.06] text-[#BCC5D2] hover:border-[#FFBE45]/70 hover:text-white'
                                   }`}
                                 >
                                   <div className="text-xs font-semibold truncate">{prog.title}</div>

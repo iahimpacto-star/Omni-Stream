@@ -29,6 +29,12 @@ import {
 import { fetchMediaDetail, fetchSeriesSeasonEpisodes } from '../services/catalogService';
 import { getStableSourceMediaKey } from '../services/mediaMatchingEngine';
 import { getCompactQualityLabel, getProviderDisplayName } from '../services/playbackDecisionEngine';
+import { smartFetchJson } from '../services/httpClient';
+import {
+  fetchPlexItemDetails,
+  fetchPlexSeriesEpisodes,
+  type PlexJsonFetcher,
+} from '../services/plexCatalogEngine';
 import { fetchXtreamSeriesEpisodes } from '../services/sourceConnectors';
 import { formatDateEs } from '../services/tmdbService';
 import type { Episode, MediaItem, StreamSource } from '../types/media';
@@ -95,6 +101,10 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const [fixImdbInput, setFixImdbInput] = useState(item.imdbId || '');
   const [fixPosterInput, setFixPosterInput] = useState(item.poster || '');
   const [fixSavedNotice, setFixSavedNotice] = useState<string | null>(null);
+  const [synopsisExpanded, setSynopsisExpanded] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [plexHydrating, setPlexHydrating] = useState(false);
+  const [plexEpisodesLoading, setPlexEpisodesLoading] = useState(false);
 
   // Reset when item changes
   useEffect(() => {
@@ -254,6 +264,179 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       active = false;
     };
   }, [detailItem.id, detailItem.kind, detailItem.xtreamSeriesMeta, detailItem.episodes, registerCatalogItem, enrichMediaItem]);
+
+  // On-demand Plex detail hydration when listing lacked audio/subtitle tracks
+  useEffect(() => {
+    const pendingSources = (detailItem.sources || []).filter(
+      (s) =>
+        s.sourceType === 'plex' &&
+        s.tracksPendingHydration &&
+        s.plexRatingKey
+    );
+    if (pendingSources.length === 0) return;
+
+    let active = true;
+    setPlexHydrating(true);
+    const plexFetcher: PlexJsonFetcher = async (url, timeoutMs = 15_000) => {
+      const res = await smartFetchJson<unknown>(url, {
+        headers: { Accept: 'application/json' },
+        timeoutMs,
+      });
+      return {
+        ok: res.ok,
+        status: res.status || (res.ok ? 200 : 0),
+        data: res.data,
+        error: res.error,
+      };
+    };
+
+    void (async () => {
+      const updatedSources = [...detailItem.sources];
+      let changed = false;
+      for (const pSrc of pendingSources) {
+        const cfg = state.sources.find(
+          (c) =>
+            c.type === 'plex' &&
+            (c.id === pSrc.sourceId ||
+              (pSrc.plexMachineId && c.plexServerMachineId === pSrc.plexMachineId))
+        );
+        const serverUrl = cfg?.serverUrl;
+        const accessToken = cfg?.plexToken || state.plexAccount?.authToken;
+        if (!serverUrl || !accessToken || !pSrc.plexRatingKey) continue;
+        const hydratedItem = await fetchPlexItemDetails(
+          {
+            serverUrl,
+            serverName: cfg?.name || 'Plex',
+            sourceId: cfg?.id || pSrc.sourceId,
+            machineIdentifier: cfg?.plexServerMachineId || pSrc.plexMachineId || cfg?.id || pSrc.sourceId,
+            accountScope: pSrc.plexAccountScope || cfg?.plexAccountScope || 'local',
+            sectionKey: pSrc.plexSectionKey || '',
+            sectionTitle: pSrc.plexSectionTitle || '',
+            accessToken,
+            ratingKey: pSrc.plexRatingKey,
+          },
+          plexFetcher
+        );
+        const hydratedSources = hydratedItem?.sources || [];
+        if (!active || hydratedSources.length === 0) continue;
+        changed = true;
+        // Replace the pending stub(s) for this (machineId, ratingKey) with full hydrated Media/Part tracks
+        for (let i = updatedSources.length - 1; i >= 0; i--) {
+          if (
+            updatedSources[i].sourceType === 'plex' &&
+            updatedSources[i].plexRatingKey === pSrc.plexRatingKey &&
+            updatedSources[i].sourceId === pSrc.sourceId
+          ) {
+            updatedSources.splice(i, 1);
+          }
+        }
+        updatedSources.push(...hydratedSources);
+      }
+      if (active) {
+        setPlexHydrating(false);
+        if (changed) {
+          setDetailItem((prev) => ({ ...prev, sources: updatedSources }));
+          enrichMediaItem(detailItem.id, { sources: updatedSources });
+        }
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [detailItem.id, detailItem.sources, state.sources, state.plexAccount?.authToken, enrichMediaItem]);
+
+  // On-demand Plex series episodes hydration when show was indexed at show level (episodesPending)
+  useEffect(() => {
+    const pMeta = detailItem.plexSeriesMeta;
+    if (detailItem.kind !== 'series' || !pMeta || !pMeta.episodesPending) return;
+    if (detailItem.episodes && detailItem.episodes.length > 0) return;
+
+    const cfg = state.sources.find(
+      (c) =>
+        c.type === 'plex' &&
+        (c.id === pMeta.sourceId ||
+          (pMeta.machineId && c.plexServerMachineId === pMeta.machineId))
+    );
+    const serverUrl = pMeta.serverUrl || cfg?.serverUrl;
+    const accessToken = pMeta.plexToken || cfg?.plexToken || state.plexAccount?.authToken;
+    if (!serverUrl || !accessToken) return;
+
+    const plexFetcher: PlexJsonFetcher = async (url, timeoutMs = 18_000) => {
+      const res = await smartFetchJson<unknown>(url, {
+        headers: { Accept: 'application/json' },
+        timeoutMs,
+      });
+      return {
+        ok: res.ok,
+        status: res.status || (res.ok ? 200 : 0),
+        data: res.data,
+        error: res.error,
+      };
+    };
+
+    let active = true;
+    setPlexEpisodesLoading(true);
+    void fetchPlexSeriesEpisodes(
+      {
+        serverUrl,
+        serverName: pMeta.serverName || cfg?.name || 'Plex',
+        sourceId: pMeta.sourceId,
+        machineIdentifier: pMeta.machineId || cfg?.plexServerMachineId || pMeta.sourceId,
+        accountScope: pMeta.accountScope || cfg?.plexAccountScope || 'local',
+        sectionKey: pMeta.sectionKey,
+        sectionTitle: pMeta.sectionTitle,
+        accessToken,
+        seriesRatingKey: pMeta.ratingKey,
+      },
+      plexFetcher
+    )
+      .then((res) => {
+        if (!active) return;
+        setPlexEpisodesLoading(false);
+        setDetailItem((prev) => {
+          const mergedEpisodes = mergeEpisodesAcrossSources(
+            prev.episodes,
+            res.episodes,
+            state.settings.sourcePriority
+          );
+          const updated: MediaItem = {
+            ...prev,
+            seasons: res.seasons.length > 0 ? res.seasons : prev.seasons,
+            episodes: mergedEpisodes,
+            plexSeriesMeta: prev.plexSeriesMeta
+              ? { ...prev.plexSeriesMeta, episodesPending: false }
+              : undefined,
+          };
+          registerCatalogItem(updated);
+          enrichMediaItem(updated.id, {
+            seasons: updated.seasons,
+            episodes: updated.episodes,
+            plexSeriesMeta: updated.plexSeriesMeta,
+          });
+          return updated;
+        });
+      })
+      .catch(() => {
+        if (active) setPlexEpisodesLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [
+    detailItem.id,
+    detailItem.kind,
+    detailItem.plexSeriesMeta,
+    detailItem.episodes,
+    detailItem.backdrop,
+    detailItem.artworkPalette,
+    state.sources,
+    state.plexAccount,
+    state.settings.sourcePriority,
+    registerCatalogItem,
+    enrichMediaItem,
+  ]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -656,54 +839,74 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 )}
               </div>
 
-              {/* Discreet Nuvio-native OmniStream Availability Strip (Plex · IPTV · Stremio) */}
+              {/* Google TV-inspired "Disponible en" Provider Availability Row */}
               {visualState !== 'upcoming' && (
                 <div
                   data-testid="unified-ecosystem-bar"
-                  className="flex flex-wrap items-center gap-2 mb-4"
+                  className="mb-4 space-y-1.5"
                 >
-                  {ecosystemAvailability.map((eco) => {
-                    const isRec = recommendedEval?.source.sourceType === eco.provider;
-                    const isAvail = eco.status === 'Disponible';
-                    const isOtherLang = eco.status === 'Disponible en otro idioma';
-                    const isOffline = eco.status === 'Proveedor desconectado';
-                    return (
-                      <div
-                        key={eco.provider}
-                        className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border text-xs ${
-                          isRec
-                            ? 'bg-white/[0.14] border-white/40 text-white'
-                            : isAvail
-                            ? 'bg-[#1A1A1A]/90 border-white/[0.14] text-[#E6E6E6]'
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#BCC5D2]">
+                    Disponible en
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {ecosystemAvailability.map((eco) => {
+                      const isRec = recommendedEval?.source.sourceType === eco.provider;
+                      const isAvail = eco.status === 'Disponible';
+                      const isOtherLang = eco.status === 'Disponible en otro idioma';
+                      const isOffline = eco.status === 'Proveedor desconectado';
+                      const isPending =
+                        (scanningSources && eco.provider === 'stremio' && !stremioScanned) ||
+                        (plexHydrating && eco.provider === 'plex');
+
+                      const badgeText = isPending
+                        ? 'Pendiente'
+                        : isRec
+                          ? `Recomendada${eco.bestQuality ? ` · ${getCompactQualityLabel(eco.bestQuality)}` : ''}`
+                          : isAvail
+                            ? `Disponible${eco.bestQuality ? ` · ${getCompactQualityLabel(eco.bestQuality)}` : ''}`
                             : isOtherLang
-                            ? 'bg-[#1A1A1A]/85 border-amber-400/35 text-amber-200'
-                            : isOffline
-                            ? 'bg-[#1A1A1A]/85 border-rose-400/30 text-rose-200'
-                            : 'bg-[#141414]/80 border-white/[0.06] text-[#808080]'
-                        }`}
-                      >
-                        <span
-                          className="w-1.5 h-1.5 rounded-full shrink-0"
-                          style={{
-                            backgroundColor: isAvail
-                              ? '#FFFFFF'
-                              : isOtherLang
-                              ? '#FFD700'
+                              ? 'Sin castellano'
                               : isOffline
-                              ? '#fb7185'
-                              : '#525252',
-                          }}
-                        />
-                        <span className="font-semibold">{eco.label}</span>
-                        <span className="text-[11px] opacity-85">
-                          {scanningSources && eco.provider === 'stremio' && !stremioScanned
-                            ? 'Comprobando…'
-                            : eco.status}
-                          {eco.bestQuality && isAvail ? ` · ${getCompactQualityLabel(eco.bestQuality)}` : ''}
-                        </span>
-                      </div>
-                    );
-                  })}
+                                ? 'Sin conexión'
+                                : 'No disponible';
+
+                      return (
+                        <div
+                          key={eco.provider}
+                          className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-[12px] border text-xs ${
+                            isRec
+                              ? 'bg-[#202632] border-[#65D6A3]/60 text-[#F7F9FC]'
+                              : isAvail
+                                ? 'bg-[#141821] border-[#303846] text-[#F7F9FC]'
+                                : isPending
+                                  ? 'bg-[#141821] border-[#8CCAFF]/45 text-[#8CCAFF]'
+                                  : isOtherLang
+                                    ? 'bg-[#141821] border-[#FFD080]/45 text-[#FFD080]'
+                                    : isOffline
+                                      ? 'bg-[#141821] border-[#FF9292]/45 text-[#FF9292]'
+                                      : 'bg-[#141821]/70 border-[#303846]/60 text-[#BCC5D2]'
+                          }`}
+                        >
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{
+                              backgroundColor: isRec || isAvail
+                                ? '#65D6A3'
+                                : isPending
+                                  ? '#8CCAFF'
+                                  : isOtherLang
+                                    ? '#FFD080'
+                                    : isOffline
+                                      ? '#FF9292'
+                                      : '#525252',
+                            }}
+                          />
+                          <span className="font-semibold text-[#F7F9FC]">{eco.label}</span>
+                          <span className="text-[11px] font-medium">{badgeText}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
 
@@ -828,18 +1031,47 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                     </button>
                   )}
 
-                  <button
-                    type="button"
-                    onClick={() => setFixMatchOpen((v) => !v)}
-                    className={`min-h-[44px] inline-flex items-center gap-2 px-3.5 py-2.5 rounded-[12px] border text-xs font-medium transition-colors cursor-pointer ${
-                      fixMatchOpen
-                        ? 'bg-[#303030] border-white/40 text-white'
-                        : 'bg-[#1A1A1A]/85 border-white/[0.1] text-[#B3B3B3] hover:text-white hover:bg-[#303030]'
-                    }`}
-                  >
-                    <Wrench className="w-3.5 h-3.5" />
-                    <span>Corregir identificación</span>
-                  </button>
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setMoreMenuOpen((v) => !v)}
+                      className={`min-h-[44px] inline-flex items-center gap-2 px-3.5 py-2.5 rounded-[12px] border text-xs font-medium transition-colors cursor-pointer ${
+                        moreMenuOpen || fixMatchOpen
+                          ? 'bg-[#202632] border-[#8CCAFF]/60 text-[#F7F9FC]'
+                          : 'bg-[#141821] md:bg-[#1A1A1A]/85 border-[#303846] md:border-white/[0.1] text-[#BCC5D2] hover:text-white hover:bg-[#303030]'
+                      }`}
+                    >
+                      <SlidersHorizontal className="w-3.5 h-3.5" />
+                      <span>Más</span>
+                    </button>
+
+                    {moreMenuOpen && (
+                      <div className="absolute right-0 sm:left-0 sm:right-auto mt-2 w-56 rounded-[16px] bg-[#202632] border border-[#303846] shadow-2xl p-1.5 z-30 space-y-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFixMatchOpen((v) => !v);
+                            setMoreMenuOpen(false);
+                          }}
+                          className="w-full min-h-[44px] px-3 rounded-[10px] hover:bg-[#141821] text-left text-xs font-medium text-[#F7F9FC] flex items-center gap-2 cursor-pointer"
+                        >
+                          <Wrench className="w-3.5 h-3.5 text-[#8CCAFF]" />
+                          <span>Corregir identificación</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCollectionMenuOpen((v) => !v);
+                            setMoreMenuOpen(false);
+                          }}
+                          className="w-full min-h-[44px] px-3 rounded-[10px] hover:bg-[#141821] text-left text-xs font-medium text-[#F7F9FC] flex items-center gap-2 cursor-pointer"
+                        >
+                          <FolderPlus className="w-3.5 h-3.5 text-[#8CCAFF]" />
+                          <span>Colecciones</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 {/* Discreet Recommendation Line or Strict Castilian Warning */}
@@ -1010,9 +1242,26 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                     <div className="h-4 w-5/6 rounded bg-white/[0.07]" />
                   </div>
                 ) : (
-                  <p className="text-sm sm:text-base text-slate-200 leading-relaxed">
-                    {detailItem.synopsis || 'Sin sinopsis disponible todavía.'}
-                  </p>
+                  <div className="space-y-1.5">
+                    <p
+                      className={`text-sm sm:text-base text-[#F7F9FC]/90 md:text-slate-200 leading-relaxed ${
+                        !synopsisExpanded && (detailItem.synopsis?.length || 0) > 220
+                          ? 'line-clamp-3'
+                          : ''
+                      }`}
+                    >
+                      {detailItem.synopsis || 'Sin sinopsis disponible todavía.'}
+                    </p>
+                    {(detailItem.synopsis?.length || 0) > 220 && (
+                      <button
+                        type="button"
+                        onClick={() => setSynopsisExpanded((v) => !v)}
+                        className="text-xs font-semibold text-[#8CCAFF] hover:underline cursor-pointer"
+                      >
+                        {synopsisExpanded ? 'Ver menos' : 'Leer sinopsis completa'}
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
 
@@ -1205,8 +1454,8 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 </div>
               )}
 
-              {/* Episodes list for Series (including lazy Xtream IPTV series loading) */}
-              {detailItem.kind === 'series' && (seasonTabs.length > 0 || xtreamEpisodesLoading || xtreamEpisodesError) && (
+              {/* Episodes list for Series (including lazy Plex & Xtream IPTV series loading) */}
+              {detailItem.kind === 'series' && (seasonTabs.length > 0 || xtreamEpisodesLoading || xtreamEpisodesError || plexEpisodesLoading) && (
                 <div className="pt-4 border-t border-white/[0.08]">
                   <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                     <div className="flex flex-wrap items-center gap-2">
@@ -1284,12 +1533,16 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                     </div>
                   )}
 
-                  {(seasonLoading || xtreamEpisodesLoading) && seasonEpisodes.length === 0 ? (
+                  {(seasonLoading || xtreamEpisodesLoading || plexEpisodesLoading) && seasonEpisodes.length === 0 ? (
                     <div className="space-y-3">
-                      {xtreamEpisodesLoading && (
-                        <div className="text-xs text-[#B3B3B3] flex items-center gap-2">
-                          <RefreshCw className="w-3.5 h-3.5 animate-spin text-white" />
-                          <span>Cargando temporadas y episodios desde IPTV...</span>
+                      {(xtreamEpisodesLoading || plexEpisodesLoading) && (
+                        <div className="text-xs text-[#BCC5D2] flex items-center gap-2">
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#8CCAFF]" />
+                          <span>
+                            {plexEpisodesLoading
+                              ? 'Cargando temporadas y episodios desde Plex...'
+                              : 'Cargando temporadas y episodios desde IPTV...'}
+                          </span>
                         </div>
                       )}
                       <div className="space-y-3">

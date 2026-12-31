@@ -39,6 +39,12 @@ import {
 } from './iptvTransport';
 import { getSupabaseConfigStatus } from './supabaseClient';
 import {
+  buildPlexAccountScope,
+  syncPlexServerFull,
+  type PlexJsonFetcher,
+  type SyncPlexServerFullResult,
+} from './plexCatalogEngine';
+import {
   cleanTmdbKey,
   DEFAULT_LANGUAGE,
   DEFAULT_REGION,
@@ -378,180 +384,102 @@ export async function fetchXtreamSeriesEpisodes(
  * Connects to a real Plex Media Server (/library/sections and /library/sections/{key}/all).
  * Uses CapacitorHttp on Android APK, enforces URL/proxy policy so X-Plex-Token NEVER passes through public CORS proxies.
  */
-export async function syncPlexSource(source: SourceConfig, corsProxyUrl?: string): Promise<SyncResult> {
+export async function syncPlexSource(
+  source: SourceConfig,
+  corsProxyUrl?: string
+): Promise<SyncResult & { plexSyncResult?: SyncPlexServerFullResult }> {
   if (!source.serverUrl || !source.plexToken) {
     return { ok: false, message: 'Falta la URL del servidor Plex o el X-Plex-Token.', media: [], channels: [], epg: [] };
   }
 
   const urlCheck = validateUrlForContext(source.serverUrl, 'plex', { hasCredentials: true });
   if (!urlCheck.allowed) {
-    return { ok: false, message: urlCheck.reason || 'URL de servidor Plex bloqueada por política de seguridad.', media: [], channels: [], epg: [] };
+    return {
+      ok: false,
+      message: urlCheck.reason || 'URL de servidor Plex bloqueada por política de seguridad.',
+      media: [],
+      channels: [],
+      epg: [],
+    };
   }
 
-  const base = source.serverUrl.replace(/\/+$/, '');
-  const sectionsRaw = `${base}/library/sections?X-Plex-Token=${encodeURIComponent(source.plexToken)}`;
-  const proxiedSections = buildSafeProxiedUrl(sectionsRaw, corsProxyUrl, { hasCredentials: true });
-  if (proxiedSections.blockedReason) {
-    return { ok: false, message: proxiedSections.blockedReason, media: [], channels: [], epg: [] };
-  }
+  const plexFetcher: PlexJsonFetcher = async (rawUrl, timeoutMs = 18_000) => {
+    const proxied = buildSafeProxiedUrl(rawUrl, corsProxyUrl, { hasCredentials: true });
+    if (proxied.blockedReason) {
+      return { ok: false, status: 403, error: proxied.blockedReason };
+    }
+    const res = await smartFetchJson<unknown>(proxied.url, {
+      headers: { Accept: 'application/json' },
+      timeoutMs,
+    });
+    return {
+      ok: res.ok,
+      status: res.status || (res.ok ? 200 : 0),
+      data: res.data,
+      error: res.error,
+    };
+  };
 
   try {
-    const res = await smartFetchText(proxiedSections.url, {
-      headers: { Accept: 'application/json' },
-      timeoutMs: 14_000,
+    const machineId = source.plexServerMachineId || source.id.replace(/^plex-srv-/, '') || source.id;
+    const accountScope = source.plexAccountScope || buildPlexAccountScope();
+    const syncResult = await syncPlexServerFull({
+      server: {
+        accountScope,
+        sourceId: source.id,
+        serverName: source.name,
+        machineIdentifier: machineId,
+        serverUrl: source.serverUrl,
+        accessToken: source.plexToken,
+        owned: source.plexOwned !== false,
+        connectionType: source.plexConnectionKind || 'https_direct',
+        libraryPrefs: source.plexLibraries,
+      },
+      fetcher: plexFetcher,
     });
 
-    if (!res.ok) {
+    if (syncResult.serverOffline) {
       return {
         ok: false,
-        message: res.status
-          ? `Plex respondió con estado HTTP ${res.status}. Verifica el token y permisos.`
-          : res.error || 'No se pudo conectar con Plex (CORS o servidor inaccesible).',
+        message:
+          syncResult.report.errors[0] ||
+          'Servidor Plex inaccesible; se mantiene tu caché local intacta.',
         media: [],
         channels: [],
         epg: [],
+        plexSyncResult: syncResult,
       };
     }
 
-    const contentType = res.headers['content-type'] || '';
-    const directories: Array<{ key: string; title: string; type: string }> = [];
-
-    if (contentType.includes('json') || res.data.trim().startsWith('{')) {
-      const json = JSON.parse(res.data);
-      const dirs = json?.MediaContainer?.Directory || [];
-      for (const d of dirs) {
-        if (d.type === 'movie' || d.type === 'show') {
-          directories.push({
-            key: String(d.key),
-            title: truncateSafeText(String(d.title), 120),
-            type: String(d.type),
-          });
-        }
-      }
-    } else {
-      const xml = res.data;
-      if (/<!\s*(DOCTYPE|ENTITY)\b/i.test(xml)) {
-        return { ok: false, message: 'Respuesta XML de Plex rechazada por seguridad.', media: [], channels: [], epg: [] };
-      }
-      const dirRegex = /<Directory\s+([^>]+)>/gi;
-      let m: RegExpExecArray | null;
-      while ((m = dirRegex.exec(xml)) !== null) {
-        const key = m[1].match(/key="([^"]+)"/)?.[1];
-        const title = truncateSafeText(m[1].match(/title="([^"]+)"/)?.[1] || 'Biblioteca', 120);
-        const type = m[1].match(/type="([^"]+)"/)?.[1] || '';
-        if (key && (type === 'movie' || type === 'show')) {
-          directories.push({ key, title, type });
-        }
-      }
+    if (syncResult.serverRevoked) {
+      return {
+        ok: false,
+        message: 'Permisos revocados en este servidor Plex (HTTP 401/403).',
+        media: [],
+        channels: [],
+        epg: [],
+        plexSyncResult: syncResult,
+      };
     }
 
     const media: MediaItem[] = [];
-
-    for (const dir of directories.slice(0, 4)) {
-      const itemsRaw = `${base}/library/sections/${dir.key}/all?X-Plex-Token=${encodeURIComponent(source.plexToken)}`;
-      const proxiedItems = buildSafeProxiedUrl(itemsRaw, corsProxyUrl, { hasCredentials: true });
-      if (proxiedItems.blockedReason) continue;
-
-      const itemsRes = await smartFetchJson<{ MediaContainer?: { Metadata?: Array<Record<string, unknown>> } }>(
-        proxiedItems.url,
-        { headers: { Accept: 'application/json' }, timeoutMs: 14_000 }
-      );
-      if (!itemsRes.ok || !itemsRes.data) continue;
-      const entries = itemsRes.data?.MediaContainer?.Metadata || [];
-
-      for (const rawEntry of entries.slice(0, 120)) {
-        const entry = rawEntry as Record<string, any>;
-        const title = truncateSafeText(String(entry.title || 'Sin título'), 220);
-        const palette = pickPaletteForTitle(title);
-        const mediaObj = entry?.Media?.[0];
-        const partKey = mediaObj?.Part?.[0]?.key;
-        const streamUrl = partKey
-          ? `${base}${partKey}?X-Plex-Token=${encodeURIComponent(source.plexToken)}`
-          : `${base}/video/:/transcode/universal/start.m3u8?path=${encodeURIComponent(entry.key || '')}&X-Plex-Token=${encodeURIComponent(source.plexToken)}`;
-        const resolution = String(mediaObj?.videoResolution || '1080p');
-        const videoStream = Array.isArray(mediaObj?.Part?.[0]?.Stream)
-          ? mediaObj.Part[0].Stream.find((s: { streamType?: number }) => s.streamType === 1)
-          : undefined;
-        const hdrFlag = videoStream?.DOVIPresent
-          ? 'Dolby Vision'
-          : /hdr|bt2020|smpte2084/i.test(`${videoStream?.colorTrc || ''} ${videoStream?.displayTitle || ''}`)
-          ? 'HDR'
-          : '';
-        const qualityHint = `${resolution} ${hdrFlag} ${videoStream?.displayTitle || ''}`;
-        const detailedQ = detectDetailedQuality(qualityHint);
-
-        let imdbId: string | undefined;
-        let tmdbId: number | undefined;
-        const guids: Array<{ id?: string }> = Array.isArray(entry.Guid)
-          ? entry.Guid
-          : entry.guid
-          ? [{ id: String(entry.guid) }]
-          : [];
-        for (const g of guids) {
-          const gid = String(g.id || '');
-          const imdbMatch = gid.match(/tt\d{5,}/i);
-          if (imdbMatch) imdbId = imdbMatch[0].toLowerCase();
-          const tmdbMatch = gid.match(/tmdb:\/\/(\d+)/i);
-          if (tmdbMatch) tmdbId = parseInt(tmdbMatch[1], 10);
-        }
-
-        const thumb = entry.thumb
-          ? sanitizeExternalUrl(`${base}${entry.thumb}?X-Plex-Token=${encodeURIComponent(source.plexToken)}`, { allowHttp: true })
-          : undefined;
-        const art = entry.art
-          ? sanitizeExternalUrl(`${base}${entry.art}?X-Plex-Token=${encodeURIComponent(source.plexToken)}`, { allowHttp: true })
-          : thumb;
-
-        media.push({
-          id: `plex-${source.id}-${entry.ratingKey || media.length}`,
-          imdbId,
-          tmdbId,
-          kind: dir.type === 'show' ? 'series' : 'movie',
-          title,
-          originalTitle: entry.originalTitle ? truncateSafeText(String(entry.originalTitle), 220) : undefined,
-          year: Number(entry.year) || 2024,
-          durationMinutes: entry.duration ? Math.max(1, Math.round(Number(entry.duration) / 60000)) : 110,
-          rating: Number(entry.audienceRating || entry.rating || 7.8),
-          popularity: 80,
-          genres: Array.isArray(entry.Genre)
-            ? entry.Genre.slice(0, 4).map((g: { tag: string }) => truncateSafeText(g.tag, 40))
-            : [dir.title],
-          synopsis: truncateSafeText(String(entry.summary || `Desde el servidor Plex ${source.name}.`), 1200),
-          cast: Array.isArray(entry.Role)
-            ? entry.Role.slice(0, 6).map((r: { tag: string }) => truncateSafeText(r.tag, 80))
-            : [],
-          ageRating: '+12',
-          isKidsFriendly: /G|PG|TP/i.test(String(entry.contentRating || '')),
-          poster: thumb,
-          backdrop: art,
-          ambientColor: palette.accent,
-          artworkPalette: palette,
-          addedAt: (Number(entry.addedAt) || Math.floor(Date.now() / 1000)) * 1000,
-          catalogOrigin: 'user',
-          sources: [
-            {
-              id: `plex-src-${source.id}-${entry.ratingKey || media.length}`,
-              sourceId: source.id,
-              sourceType: 'plex',
-              serverName: source.name,
-              url: streamUrl,
-              format: detectStreamFormat(streamUrl),
-              quality: detailedQ.quality === 'Desconocida' ? detectQualityFromText(resolution) : detailedQ.quality,
-              qualityScore: detailedQ.quality === 'Desconocida' ? undefined : detailedQ.score,
-              codec: detailedQ.codec || (mediaObj?.videoCodec ? String(mediaObj.videoCodec).toUpperCase() : undefined),
-              language: 'ES',
-            },
-          ],
-        });
-      }
+    for (const secItems of Object.values(syncResult.committedBySection)) {
+      media.push(...secItems);
     }
+
+    const activeSections = syncResult.report.libraries.filter((l) => l.selected).length;
+    const incompleteLibs = syncResult.report.libraries.filter((l) => l.selected && l.incomplete).length;
 
     return {
       ok: true,
-      message: `Conectado a Plex: ${directories.length} secciones y ${media.length} títulos sincronizados.`,
+      message:
+        incompleteLibs > 0
+          ? `Plex sincronizado parcialmente: ${activeSections} bibliotecas · ${media.length} títulos (${incompleteLibs} biblioteca(s) conservan caché anterior).`
+          : `Conectado a Plex: ${activeSections} bibliotecas completas y ${media.length} títulos sincronizados.`,
       media,
       channels: [],
       epg: [],
+      plexSyncResult: syncResult,
     };
   } catch {
     return {

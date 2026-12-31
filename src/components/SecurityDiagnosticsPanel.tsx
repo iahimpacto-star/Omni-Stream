@@ -43,6 +43,10 @@ import {
   runFullConnectionDiagnostics,
   type FullDiagnosticsReport,
 } from '../services/diagnosticsService';
+import {
+  buildAnonymizedPlexReport,
+  type TitlePipelineTrace,
+} from '../services/plexDiagnostics';
 import type { PerformanceMode } from '../types/media';
 import type { PlatformOverride } from '../utils/platformDetector';
 
@@ -60,6 +64,9 @@ export const SecurityDiagnosticsPanel: React.FC<SecurityDiagnosticsPanelProps> =
   const {
     state,
     discoverEngine,
+    plexAuditRows,
+    locateTitleInPlex,
+    clearImageCacheOnly,
     updateSettings,
     exportConfigJson,
     exportSafeLayoutJson,
@@ -113,6 +120,9 @@ export const SecurityDiagnosticsPanel: React.FC<SecurityDiagnosticsPanelProps> =
   const [edgeChecking, setEdgeChecking] = useState(false);
   const [fullDiagReport, setFullDiagReport] = useState<FullDiagnosticsReport | null>(null);
   const [fullDiagBusy, setFullDiagBusy] = useState(false);
+  const [locateQuery, setLocateQuery] = useState('');
+  const [locateResult, setLocateResult] = useState<TitlePipelineTrace | null>(null);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
 
   const handleCheckEdgeFunctions = async () => {
     setEdgeChecking(true);
@@ -875,29 +885,161 @@ export const SecurityDiagnosticsPanel: React.FC<SecurityDiagnosticsPanelProps> =
           </div>
         </div>
 
-        {/* Restore / Import */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/[0.06]">
-          <label className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/10 text-xs font-semibold text-white transition-colors cursor-pointer">
-            <Upload className="w-4 h-4" />
-            <span>Importar backup (cifrado o JSON)</span>
-            <input
-              type="file"
-              accept=".json,application/json"
-              className="hidden"
-              onChange={(e) => handleImportFile(e.target.files?.[0])}
-            />
-          </label>
+        {/* Diagnóstico > Localizar título + Informe Plex anonimizado */}
+        <div
+          data-testid="plex-title-locator-panel"
+          className="p-4 rounded-xl bg-[#090B10] border border-[#303846] space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-semibold text-[#F7F9FC]">
+                Diagnóstico &gt; Localizar título (local)
+              </div>
+              <p className="text-[11px] text-[#BCC5D2] mt-0.5">
+                Comprueba exactamente hasta qué paso llegó una película o serie de Plex (API, conversor, caché, unificación y filtros).
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const text = buildAnonymizedPlexReport(plexAuditRows);
+                const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `omnistream-plex-diagnostico-anonimizado-${new Date().toISOString().slice(0, 10)}.txt`;
+                a.click();
+                URL.revokeObjectURL(url);
+                onShowMessage(
+                  'ok',
+                  'Informe Plex anonimizado exportado (sin tokens, URLs privadas ni historial).'
+                );
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#202632] hover:bg-[#303846] text-xs font-medium text-[#F7F9FC] cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Exportar diagnóstico Plex anonimizado</span>
+            </button>
+          </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              resetAllData();
-              onShowMessage('ok', 'Configuración local restablecida a los valores iniciales.');
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              setLocateResult(locateTitleInPlex(locateQuery));
             }}
-            className="px-3 py-2 rounded-xl text-xs text-rose-300 hover:bg-rose-500/15 transition-colors cursor-pointer"
+            className="flex flex-wrap sm:flex-nowrap items-center gap-2"
           >
-            Restablecer datos locales
-          </button>
+            <input
+              type="text"
+              data-testid="locate-title-input"
+              value={locateQuery}
+              onChange={(e) => setLocateQuery(e.target.value)}
+              placeholder="Escribe el título que ves en Plex (ej. Blade Runner 2049)..."
+              className="flex-1 min-w-[200px] bg-[#141821] border border-[#303846] focus:border-[#8CCAFF] rounded-lg px-3 py-2 text-xs text-[#F7F9FC] placeholder:text-[#BCC5D2]/60"
+            />
+            <button
+              type="submit"
+              data-testid="locate-title-btn"
+              className="px-4 py-2 rounded-lg bg-[#F7F9FC] text-[#10141C] text-xs font-semibold hover:bg-[#F7F9FC]/90 cursor-pointer shrink-0"
+            >
+              Localizar título
+            </button>
+          </form>
+
+          {locateResult && (
+            <div className="rounded-lg bg-[#141821] border border-[#303846] p-3 space-y-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-[#F7F9FC]">
+                  {locateResult.matchedTitle || locateResult.query}
+                </span>
+                <span className="text-[11px] font-mono text-[#8CCAFF]">
+                  Último paso presente: {locateResult.lastPresentStage}
+                </span>
+              </div>
+              <p className="text-[11px] text-[#FFD080]">{locateResult.diagnosis}</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
+                {locateResult.stages.map((st) => (
+                  <div
+                    key={st.stage}
+                    className="flex items-start gap-2 rounded-md bg-[#090B10] px-2.5 py-1.5 border border-[#303846]/60"
+                  >
+                    {st.present ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-[#65D6A3] shrink-0 mt-0.5" />
+                    ) : (
+                      <XCircle className="w-3.5 h-3.5 text-[#FF9292] shrink-0 mt-0.5" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-semibold text-[#F7F9FC]">{st.label}</div>
+                      <div className="text-[11px] text-[#BCC5D2]">{st.detail}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Restore / Import + Separate Limpiar imágenes vs Borrar datos */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/[0.06]">
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/10 text-xs font-semibold text-white transition-colors cursor-pointer">
+              <Upload className="w-4 h-4" />
+              <span>Importar backup (cifrado o JSON)</span>
+              <input
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                onChange={(e) => handleImportFile(e.target.files?.[0])}
+              />
+            </label>
+
+            <button
+              type="button"
+              data-testid="clear-images-cache-btn"
+              onClick={async () => {
+                await clearImageCacheOnly();
+                onShowMessage(
+                  'ok',
+                  'Caché de imágenes y carátulas limpiada. Tus fuentes, favoritos y progreso siguen intactos.'
+                );
+              }}
+              className="px-3.5 py-2 rounded-xl bg-[#202632] hover:bg-[#303846] text-xs font-semibold text-[#F7F9FC] transition-colors cursor-pointer"
+            >
+              Limpiar imágenes
+            </button>
+          </div>
+
+          {!confirmResetOpen ? (
+            <button
+              type="button"
+              onClick={() => setConfirmResetOpen(true)}
+              className="px-3 py-2 rounded-xl text-xs font-semibold text-[#FF9292] hover:bg-[#FF9292]/10 transition-colors cursor-pointer"
+            >
+              Borrar datos
+            </button>
+          ) : (
+            <div className="flex items-center gap-2 bg-[#FF9292]/10 border border-[#FF9292]/30 rounded-xl px-3 py-1.5">
+              <span className="text-[11px] text-[#FF9292]">¿Confirmar borrado total?</span>
+              <button
+                type="button"
+                onClick={() => {
+                  resetAllData();
+                  setConfirmResetOpen(false);
+                  onShowMessage('ok', 'Datos locales restablecidos a los valores iniciales.');
+                }}
+                className="px-2.5 py-1 rounded-lg bg-[#FF9292] text-[#10141C] text-[11px] font-bold cursor-pointer"
+              >
+                Sí, borrar
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmResetOpen(false)}
+                className="px-2 py-1 text-[11px] text-[#BCC5D2] hover:text-white cursor-pointer"
+              >
+                Cancelar
+              </button>
+            </div>
+          )}
         </div>
 
         {pendingEncryptedImport && (

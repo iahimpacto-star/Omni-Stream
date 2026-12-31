@@ -109,6 +109,8 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
   const [query, setQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
   const [providerFilter, setProviderFilter] = useState<ProviderFilter>('all');
+  const [genreFilter, setGenreFilter] = useState<string>('all');
+  const [yearFilter, setYearFilter] = useState<string>('all');
   const [qualityFilter, setQualityFilter] = useState<QualityFilter>('all');
   const [watchedFilter, setWatchedFilter] = useState<WatchedFilter>('all');
   const [onlyAvailable, setOnlyAvailable] = useState(false);
@@ -249,6 +251,15 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
     if (providerFilter === 'stremio' && !item.sources.some((s) => s.sourceType === 'stremio')) {
       return false;
     }
+    if (
+      genreFilter !== 'all' &&
+      !item.genres.some((g) => g.toLowerCase() === genreFilter.toLowerCase())
+    ) {
+      return false;
+    }
+    if (yearFilter !== 'all' && String(item.year) !== yearFilter) {
+      return false;
+    }
     if (qualityFilter === '4k' && !item.sources.some((s) => /4k/i.test(s.quality))) return false;
     if (qualityFilter === '1080p' && !item.sources.some((s) => /1080p/i.test(s.quality))) return false;
     if (onlyAvailable && item.sources.length === 0 && !item.xtreamSeriesMeta) return false;
@@ -306,6 +317,59 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
     return sortScoredList(Array.from(map.values())).slice(0, limit);
   };
 
+  const availableGenres = useMemo(
+    () =>
+      Array.from(new Set([...movies, ...series].flatMap((m) => m.genres)))
+        .filter(Boolean)
+        .sort((a, b) => a.localeCompare(b, 'es'))
+        .slice(0, 28),
+    [movies, series]
+  );
+
+  const availableYears = useMemo(
+    () =>
+      Array.from(
+        new Set([...movies, ...series].map((m) => m.year).filter((y) => y > 1900))
+      )
+        .sort((a, b) => b - a)
+        .slice(0, 30),
+    [movies, series]
+  );
+
+  const activeFilterDescriptions = useMemo(() => {
+    const labels: string[] = [];
+    if (typeFilter !== 'all') labels.push(`Tipo: ${typeFilter}`);
+    if (providerFilter !== 'all') labels.push(`Proveedor: ${providerFilter.toUpperCase()}`);
+    if (genreFilter !== 'all') labels.push(`Género: ${genreFilter}`);
+    if (yearFilter !== 'all') labels.push(`Año: ${yearFilter}`);
+    if (qualityFilter !== 'all') labels.push(`Resolución: ${qualityFilter.toUpperCase()}`);
+    if (watchedFilter !== 'all')
+      labels.push(`Estado: ${watchedFilter === 'watched' ? 'Vistos' : 'Pendientes'}`);
+    if (onlyCastilian) labels.push('Idioma: Castellano');
+    if (onlyAvailable) labels.push('Solo disponibles');
+    return labels;
+  }, [
+    typeFilter,
+    providerFilter,
+    genreFilter,
+    yearFilter,
+    qualityFilter,
+    watchedFilter,
+    onlyCastilian,
+    onlyAvailable,
+  ]);
+
+  const clearAllFilters = () => {
+    setTypeFilter('all');
+    setProviderFilter('all');
+    setGenreFilter('all');
+    setYearFilter('all');
+    setQualityFilter('all');
+    setWatchedFilter('all');
+    setOnlyCastilian(false);
+    setOnlyAvailable(false);
+  };
+
   const matchedMovies = useMemo(() => {
     if (typeFilter === 'series' || typeFilter === 'tv') return [];
     return searchAndSortMedia(movies, remoteMovies, queryNorm ? 12 : 6);
@@ -315,6 +379,8 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
     queryNorm,
     typeFilter,
     providerFilter,
+    genreFilter,
+    yearFilter,
     qualityFilter,
     watchedFilter,
     onlyAvailable,
@@ -331,6 +397,8 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
     queryNorm,
     typeFilter,
     providerFilter,
+    genreFilter,
+    yearFilter,
     qualityFilter,
     watchedFilter,
     onlyAvailable,
@@ -457,6 +525,19 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
             aria-label="Buscar en todo el catálogo"
             className="flex-1 bg-transparent text-sm sm:text-base text-white placeholder:text-[#808080] focus:outline-none"
           />
+          {query && (
+            <button
+              type="button"
+              onClick={() => {
+                setQuery('');
+                inputRef.current?.focus();
+              }}
+              aria-label="Borrar búsqueda"
+              className="p-2 rounded-full text-[#BCC5D2] hover:text-white hover:bg-[#202632] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
           {voiceSupported && (
             <button
               type="button"
@@ -476,7 +557,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Cerrar buscador"
-            className="p-1.5 rounded-full text-[#B3B3B3] hover:text-white hover:bg-[#303030] cursor-pointer"
+            className="p-2 rounded-full text-[#B3B3B3] hover:text-white hover:bg-[#303030] cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -561,25 +642,53 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
 
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             <select
+              aria-label="Filtrar por género"
+              value={genreFilter}
+              onChange={(e) => setGenreFilter(e.target.value)}
+              className="px-3 py-1 rounded-full bg-[#141821] md:bg-[#1A1A1A] border border-[#303846] md:border-white/[0.1] text-[#F7F9FC] text-xs focus:outline-none cursor-pointer"
+            >
+              <option value="all" className="bg-[#141821]">Género: Todos</option>
+              {availableGenres.map((g) => (
+                <option key={g} value={g} className="bg-[#141821]">
+                  {g}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Filtrar por año"
+              value={yearFilter}
+              onChange={(e) => setYearFilter(e.target.value)}
+              className="px-3 py-1 rounded-full bg-[#141821] md:bg-[#1A1A1A] border border-[#303846] md:border-white/[0.1] text-[#F7F9FC] text-xs focus:outline-none cursor-pointer"
+            >
+              <option value="all" className="bg-[#141821]">Año: Todos</option>
+              {availableYears.map((y) => (
+                <option key={y} value={String(y)} className="bg-[#141821]">
+                  {y}
+                </option>
+              ))}
+            </select>
+
+            <select
               aria-label="Filtrar por resolución"
               value={qualityFilter}
               onChange={(e) => setQualityFilter(e.target.value as QualityFilter)}
-              className="px-3 py-1 rounded-full bg-[#1A1A1A] border border-white/[0.1] text-[#E6E6E6] text-xs focus:outline-none cursor-pointer"
+              className="px-3 py-1 rounded-full bg-[#141821] md:bg-[#1A1A1A] border border-[#303846] md:border-white/[0.1] text-[#F7F9FC] text-xs focus:outline-none cursor-pointer"
             >
-              <option value="all" className="bg-[#141414]">Resolución: Todas</option>
-              <option value="4k" className="bg-[#141414]">Solo 4K</option>
-              <option value="1080p" className="bg-[#141414]">Solo 1080p</option>
+              <option value="all" className="bg-[#141821]">Resolución: Todas</option>
+              <option value="4k" className="bg-[#141821]">Solo 4K</option>
+              <option value="1080p" className="bg-[#141821]">Solo 1080p</option>
             </select>
 
             <select
               aria-label="Filtrar por estado de visionado"
               value={watchedFilter}
               onChange={(e) => setWatchedFilter(e.target.value as WatchedFilter)}
-              className="px-3 py-1 rounded-full bg-[#1A1A1A] border border-white/[0.1] text-[#E6E6E6] text-xs focus:outline-none cursor-pointer"
+              className="px-3 py-1 rounded-full bg-[#141821] md:bg-[#1A1A1A] border border-[#303846] md:border-white/[0.1] text-[#F7F9FC] text-xs focus:outline-none cursor-pointer"
             >
-              <option value="all" className="bg-[#141414]">Estado: Todos</option>
-              <option value="unwatched" className="bg-[#141414]">Pendientes</option>
-              <option value="watched" className="bg-[#141414]">Vistos</option>
+              <option value="all" className="bg-[#141821]">Estado: Todos</option>
+              <option value="unwatched" className="bg-[#141821]">Pendientes</option>
+              <option value="watched" className="bg-[#141821]">Vistos</option>
             </select>
 
             <button
@@ -624,7 +733,33 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
           </div>
         </div>
 
-        <div className="max-h-[62vh] overflow-y-auto p-4 space-y-5 bg-[#0D0D0D]">
+        <div className="max-h-[62vh] overflow-y-auto p-4 space-y-5 bg-[#090B10] md:bg-[#0D0D0D]">
+          {!searchingRemote &&
+            activeFilterDescriptions.length > 0 &&
+            matchedMovies.length === 0 &&
+            matchedSeries.length === 0 &&
+            matchedChannels.length === 0 && (
+              <div
+                data-testid="search-active-filters-empty"
+                className="p-4 rounded-[16px] bg-[#141821] border border-[#303846] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="space-y-1">
+                  <div className="text-sm font-semibold text-[#F7F9FC]">
+                    Sin resultados con los filtros activos
+                  </div>
+                  <div className="text-xs text-[#BCC5D2]">
+                    Filtros activos: {activeFilterDescriptions.join(' · ')}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={clearAllFilters}
+                  className="min-h-[44px] px-4 py-2 rounded-[12px] bg-[#F7F9FC] text-[#10141C] text-xs font-semibold shrink-0 cursor-pointer"
+                >
+                  Quitar filtros
+                </button>
+              </div>
+            )}
           {typeFilter !== 'series' && typeFilter !== 'tv' && (
             <div>
               <div className="text-xs font-semibold text-slate-400 mb-2.5 flex items-center gap-1.5">

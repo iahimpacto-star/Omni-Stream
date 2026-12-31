@@ -51,6 +51,17 @@ import {
   type SyncedVaultPayload,
 } from '../services/cloudSyncService';
 import type { StremioLibraryMergePayload } from '../services/stremioAuthService';
+import {
+  buildPlexAccountScope,
+  reconcilePlexCatalogGeneration,
+  type SyncPlexServerFullResult,
+} from '../services/plexCatalogEngine';
+import {
+  computePlexLibraryAudit,
+  locateTitleAcrossPipeline,
+  type PlexLibraryAuditRow,
+  type TitlePipelineTrace,
+} from '../services/plexDiagnostics';
 import type {
   AppSettings,
   CatalogDbPayload,
@@ -64,6 +75,7 @@ import type {
   MediaItem,
   PersistedState,
   PlexAccountState,
+  PlexServerSyncReport,
   SourceConfig,
   StreamSource,
   StremioAccountState,
@@ -419,11 +431,16 @@ interface MediaStoreValue {
     }
   ) => void;
   addCustomMediaItems: (items: MediaItem[]) => void;
-  // Plex & Stremio Account Integrations
+  // Plex & Stremio Account Integrations + Plex Local Diagnostics
+  plexAuditRows: PlexLibraryAuditRow[];
+  togglePlexSectionSelection: (sourceId: string, sectionKey: string) => void;
+  locateTitleInPlex: (query: string) => TitlePipelineTrace;
+  clearImageCacheOnly: () => Promise<void>;
   applyPlexSyncResults: (
     account: PlexAccountState,
     serverConfigs: SourceConfig[],
-    mediaItems: MediaItem[]
+    mediaItems: MediaItem[],
+    syncResults?: SyncPlexServerFullResult[]
   ) => void;
   disconnectPlexAccount: () => void;
   applyStremioSyncResults: (
@@ -723,16 +740,37 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     [prefs.hiddenSeriesGroups]
   );
 
+  const activePlexAccountScope = useMemo(() => {
+    const acct = prefs.plexAccount;
+    if (!acct) return undefined;
+    return (
+      acct.accountScope ||
+      buildPlexAccountScope(acct.username || String(acct.userId || 'default'), acct.activeHomeUserUuid || 'primary')
+    );
+  }, [prefs.plexAccount]);
+
   // Enabled user-imported media BEFORE movie/series group visibility filters (so Settings always sees all groups)
   const enabledUserCustomMediaRaw = useMemo(() => {
     const hideAdult = prefs.settings.hideAdultIptv !== false;
     const enabledItems: MediaItem[] = [];
     for (const item of catalog.customMedia) {
-      if (hideAdult && isAdultIptvCategory(item.iptvGroup, item.title)) continue;
+      const hasPlexSource = item.sources.some((s) => s.sourceType === 'plex');
+      // Only apply IPTV adult-category filter to non-Plex items so Plex cinema is never accidentally hidden
+      if (hideAdult && !hasPlexSource && isAdultIptvCategory(item.iptvGroup, item.title)) continue;
+      // Strict Plex account + Plex Home user isolation
+      if (
+        hasPlexSource &&
+        activePlexAccountScope &&
+        item.plexAccountScope &&
+        item.plexAccountScope !== activePlexAccountScope
+      ) {
+        continue;
+      }
       const activeSources = item.sources.filter(
         (s) =>
           (s.sourceType === 'plex' || s.sourceType === 'iptv' || s.sourceType === 'stremio') &&
-          enabledSourceIds.has(s.sourceId)
+          enabledSourceIds.has(s.sourceId) &&
+          !s.revoked
       );
       if (activeSources.length === 0) continue;
       enabledItems.push(
@@ -740,7 +778,7 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       );
     }
     return enabledItems;
-  }, [catalog.customMedia, enabledSourceIds, prefs.settings.hideAdultIptv]);
+  }, [catalog.customMedia, enabledSourceIds, prefs.settings.hideAdultIptv, activePlexAccountScope]);
 
   const allMovieGroups = useMemo(
     () => summarizeMediaIptvGroups(enabledUserCustomMediaRaw, 'movie', hiddenMovieGroupSet),
@@ -814,11 +852,27 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
         let mergedEpisodes = mergedItem.episodes;
         let xtreamSeriesMeta = mergedItem.xtreamSeriesMeta;
+        let plexSeriesMeta = mergedItem.plexSeriesMeta;
+        let plexCompositeKey = mergedItem.plexCompositeKey;
+        let plexSectionKey = mergedItem.plexSectionKey;
+        let plexSectionTitle = mergedItem.plexSectionTitle;
         let iptvGroup = mergedItem.iptvGroup;
 
         for (const cand of matchedLocalItems) {
           if (!xtreamSeriesMeta && cand.xtreamSeriesMeta) {
             xtreamSeriesMeta = cand.xtreamSeriesMeta;
+          }
+          if (!plexSeriesMeta && cand.plexSeriesMeta) {
+            plexSeriesMeta = cand.plexSeriesMeta;
+          }
+          if (!plexCompositeKey && cand.plexCompositeKey) {
+            plexCompositeKey = cand.plexCompositeKey;
+          }
+          if (!plexSectionKey && cand.plexSectionKey) {
+            plexSectionKey = cand.plexSectionKey;
+          }
+          if (!plexSectionTitle && cand.plexSectionTitle) {
+            plexSectionTitle = cand.plexSectionTitle;
           }
           if (!iptvGroup && cand.iptvGroup) {
             iptvGroup = cand.iptvGroup;
@@ -835,6 +889,10 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return {
           ...mergedItem,
           xtreamSeriesMeta,
+          plexSeriesMeta,
+          plexCompositeKey,
+          plexSectionKey,
+          plexSectionTitle,
           iptvGroup,
           episodes: mergedEpisodes,
           sources: matchedSources,
@@ -908,7 +966,8 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       extraSession.push(enrichedSession);
     }
 
-    // Include user-owned Plex/IPTV/Catalog items that didn't already unify into a real discover/session title
+    // Include user-owned Plex/IPTV/Stremio items that didn't already have ALL of their sources unified
+    // into a Discover/session card (guarantees zero silent source drops during unification!)
     const unmatchedUser: MediaItem[] = [];
     for (const userItem of activeUserCustomMedia) {
       const userImdb = normalizeImdbId(userItem.imdbId || userItem.id);
@@ -919,7 +978,9 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         matchedUrls.size > 0 &&
         userItem.sources.length > 0 &&
         userItem.sources.every((s) => matchedUrls.has(`${s.sourceId}::${s.url}`));
-      if (matchedById || matchedByUrls) continue;
+      // Only omit userItem if every source it owns was actually attached to an existing card
+      // (or if it had no sources and its external ID already exists).
+      if (matchedByUrls || (matchedById && userItem.sources.length === 0)) continue;
       if (activeProfile.isKids && !userItem.isKidsFriendly) continue;
       unmatchedUser.push(userItem);
     }
@@ -1669,39 +1730,105 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   }, []);
 
   const applyPlexSyncResults = useCallback(
-    (account: PlexAccountState, serverConfigs: SourceConfig[], mediaItems: MediaItem[]) => {
+    (
+      account: PlexAccountState,
+      serverConfigs: SourceConfig[],
+      mediaItems: MediaItem[],
+      syncResults?: SyncPlexServerFullResult[]
+    ) => {
+      const scope =
+        account.accountScope ||
+        buildPlexAccountScope(
+          account.username || String(account.userId || 'default'),
+          account.activeHomeUserUuid || 'primary'
+        );
+      const normalizedAccount: PlexAccountState = { ...account, accountScope: scope };
+
       setPrefs((prev) => {
-        // Preserve enabled toggle for already-discovered servers while keeping manual Plex sources untouched
-        const existingEnabled = new Map(
-          prev.sources.filter((s) => s.id.startsWith('plex-srv-')).map((s) => [s.id, s.enabled])
+        // Preserve enabled toggle & user's per-library selection preferences for existing servers
+        const existingById = new Map(
+          prev.sources.filter((s) => s.id.startsWith('plex-srv-')).map((s) => [s.id, s])
         );
         const nonAutoPlex = prev.sources.filter((s) => !s.id.startsWith('plex-srv-'));
-        const mergedServers = serverConfigs.map((cfg) => ({
-          ...cfg,
-          enabled: existingEnabled.has(cfg.id) ? Boolean(existingEnabled.get(cfg.id)) : cfg.enabled,
-        }));
+        const mergedServers = serverConfigs.map((cfg) => {
+          const prevSrv = existingById.get(cfg.id);
+          return {
+            ...cfg,
+            plexAccountScope: scope,
+            enabled: prevSrv ? Boolean(prevSrv.enabled) : cfg.enabled,
+            plexLibraries: cfg.plexLibraries || prevSrv?.plexLibraries,
+          };
+        });
+
+        const nextDiagnostics: Record<string, PlexServerSyncReport> = {
+          ...(prev.plexDiagnostics || {}),
+        };
+        if (syncResults && syncResults.length > 0) {
+          for (const res of syncResults) {
+            nextDiagnostics[res.report.serverId] = res.report;
+          }
+        }
+
         return {
           ...prev,
-          plexAccount: account,
+          plexAccount: normalizedAccount,
+          plexDiagnostics: nextDiagnostics,
           sources: [...nonAutoPlex, ...mergedServers],
         };
       });
 
-      setCatalog((prev) => ({
-        ...prev,
-        customMedia: [
-          ...prev.customMedia.filter((m) => !m.sources.every((s) => s.sourceId.startsWith('plex-srv-'))),
-          ...mediaItems,
-        ],
-      }));
+      setCatalog((prev) => {
+        if (syncResults && syncResults.length > 0) {
+          // Staged per-server/per-section commit: NEVER wipes offline/failed servers!
+          let nextMedia = prev.customMedia;
+          for (const res of syncResults) {
+            nextMedia = reconcilePlexCatalogGeneration(nextMedia, res);
+          }
+          return { ...prev, customMedia: nextMedia };
+        }
+        return {
+          ...prev,
+          customMedia: [
+            ...prev.customMedia.filter((m) => !m.sources.every((s) => s.sourceId.startsWith('plex-srv-'))),
+            ...mediaItems,
+          ],
+        };
+      });
     },
     []
   );
+
+  const togglePlexSectionSelection = useCallback((sourceId: string, sectionKey: string) => {
+    setPrefs((prev) => ({
+      ...prev,
+      sources: prev.sources.map((s) => {
+        if (s.id !== sourceId || !s.plexLibraries) return s;
+        return {
+          ...s,
+          plexLibraries: s.plexLibraries.map((lib) =>
+            lib.sectionKey === sectionKey
+              ? {
+                  ...lib,
+                  selected: !lib.selected,
+                  explicitlyExcluded: lib.selected ? true : false,
+                }
+              : lib
+          ),
+        };
+      }),
+    }));
+  }, []);
+
+  const clearImageCacheOnly = useCallback(async () => {
+    await Promise.all([clearTmdbCache(), clearDiscoverCache()]);
+    setSessionKnownMedia({});
+  }, []);
 
   const disconnectPlexAccount = useCallback(() => {
     setPrefs((prev) => ({
       ...prev,
       plexAccount: undefined,
+      plexDiagnostics: undefined,
       sources: prev.sources.filter((s) => !s.id.startsWith('plex-srv-')),
     }));
     setCatalog((prev) => ({
@@ -2134,7 +2261,38 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           setProviderSyncState((prev) => ({ ...prev, [pState.sourceId]: pState }));
         },
         onProviderDataReady: (outcome) => {
-          if (!outcome.ok || outcome.skipped) return;
+          if (outcome.skipped) return;
+          if (outcome.plexSyncResult) {
+            const pRes = outcome.plexSyncResult;
+            setCatalog((prev) => ({
+              ...prev,
+              customMedia: reconcilePlexCatalogGeneration(prev.customMedia, pRes),
+            }));
+            setPrefs((prev) => ({
+              ...prev,
+              plexDiagnostics: {
+                ...(prev.plexDiagnostics || {}),
+                [pRes.report.serverId]: pRes.report,
+              },
+              sources: prev.sources.map((s) =>
+                s.id === outcome.sourceId
+                  ? {
+                      ...s,
+                      lastSyncedAt: outcome.syncedAt,
+                      plexLibraries:
+                        pRes.updatedLibraryPrefs.length > 0 ? pRes.updatedLibraryPrefs : s.plexLibraries,
+                      plexOnline: !pRes.serverOffline && !pRes.serverRevoked,
+                      status: pRes.serverRevoked ? 'error' : pRes.serverOffline ? 'warning' : 'ok',
+                      statusMessage: pRes.serverRevoked
+                        ? 'Permisos revocados (HTTP 401/403)'
+                        : `Sincronizado (${outcome.addedCount} nuevos, ${outcome.updatedCount} actualizados)`,
+                    }
+                  : s
+              ),
+            }));
+            return;
+          }
+          if (!outcome.ok) return;
           setCatalog((prev) => ({
             customMedia: outcome.media
               ? computeIncrementalMediaDiff(prev.customMedia, outcome.media, outcome.sourceId).merged
@@ -2192,6 +2350,51 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
   }, [triggerIncrementalSync]);
+
+  const plexAuditRows = useMemo(() => {
+    const reports = Object.values(prefs.plexDiagnostics || {});
+    return computePlexLibraryAudit({
+      reports,
+      savedCustomMedia: catalog.customMedia,
+      unifiedAllMedia: allMedia,
+      activeFilters: {
+        hideWatched: Boolean(prefs.settings.hideWatchedInHome),
+        watchedIds: new Set(activeProfile.watchedMediaIds),
+        onlyPlayable: Boolean(prefs.settings.onlyAvailableContent),
+      },
+    });
+  }, [
+    prefs.plexDiagnostics,
+    catalog.customMedia,
+    allMedia,
+    prefs.settings.hideWatchedInHome,
+    prefs.settings.onlyAvailableContent,
+    activeProfile.watchedMediaIds,
+  ]);
+
+  const locateTitleInPlex = useCallback(
+    (query: string): TitlePipelineTrace => {
+      return locateTitleAcrossPipeline({
+        query,
+        reports: Object.values(prefs.plexDiagnostics || {}),
+        savedCustomMedia: catalog.customMedia,
+        unifiedAllMedia: allMedia,
+        activeFilters: {
+          hideWatched: Boolean(prefs.settings.hideWatchedInHome),
+          watchedIds: new Set(activeProfile.watchedMediaIds),
+          onlyAvailable: Boolean(prefs.settings.onlyAvailableContent),
+        },
+      });
+    },
+    [
+      prefs.plexDiagnostics,
+      catalog.customMedia,
+      allMedia,
+      prefs.settings.hideWatchedInHome,
+      prefs.settings.onlyAvailableContent,
+      activeProfile.watchedMediaIds,
+    ]
+  );
 
   const value: MediaStoreValue = {
     state,
@@ -2264,6 +2467,10 @@ export const MediaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     toggleSourceActiveInGuide,
     importSourceData,
     addCustomMediaItems,
+    plexAuditRows,
+    togglePlexSectionSelection,
+    locateTitleInPlex,
+    clearImageCacheOnly,
     applyPlexSyncResults,
     disconnectPlexAccount,
     applyStremioSyncResults,

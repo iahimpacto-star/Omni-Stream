@@ -48,9 +48,11 @@ export const PlexSourcePanel: React.FC<PlexSourcePanelProps> = ({
 }) => {
   const {
     state,
+    plexAuditRows,
     upsertSource,
     deleteSource,
     toggleSourceEnabled,
+    togglePlexSectionSelection,
     applyPlexSyncResults,
     disconnectPlexAccount,
   } = useMediaStore();
@@ -130,17 +132,29 @@ export const PlexSourcePanel: React.FC<PlexSourcePanelProps> = ({
 
       setHomeUsers(discoveredHomeUsers);
 
+      const scopeUsername = userInfo?.username || plexAccount?.username || 'Cuenta Plex';
+      const activeHomeUuid = overrideProfile?.uuid || plexAccount?.activeHomeUserUuid || userInfo?.uuid || 'primary';
+      const accountScope = `${scopeUsername.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '_')}::${String(activeHomeUuid).trim().toLowerCase().replace(/[^a-z0-9._-]/g, '_')}`;
+
       const scannedConfigs: SourceConfig[] = [];
       const allMedia = [];
+      const syncResults = [];
       let totalMovies = 0;
       let totalSeries = 0;
       let onlineCount = 0;
 
       for (let i = 0; i < discoveryRes.servers.length; i++) {
         const srv = discoveryRes.servers[i];
+        const existingSrv = state.sources.find((s) => s.id === `plex-srv-${srv.machineIdentifier}`);
         setSyncStage(`Escaneando servidor ${i + 1}/${discoveryRes.servers.length}: ${srv.name}...`);
-        const scan = await scanPlexServerLibrary(srv, (msg) => setSyncStage(msg));
+        const scan = await scanPlexServerLibrary(srv, (msg) => setSyncStage(msg), {
+          accountScope,
+          existingLibraryPrefs: existingSrv?.plexLibraries,
+        });
         scannedConfigs.push(scan.sourceConfig);
+        if (scan.syncResult) {
+          syncResults.push(scan.syncResult);
+        }
         if (scan.online) {
           onlineCount++;
           totalMovies += scan.movieCount;
@@ -153,18 +167,19 @@ export const PlexSourcePanel: React.FC<PlexSourcePanelProps> = ({
         authToken,
         userId: userInfo?.id,
         userUuid: userInfo?.uuid,
-        username: userInfo?.username || plexAccount?.username || 'Cuenta Plex',
+        username: scopeUsername,
         email: userInfo?.email || plexAccount?.email || '',
         thumb: userInfo?.thumb || plexAccount?.thumb,
-        activeHomeUserUuid: overrideProfile?.uuid || plexAccount?.activeHomeUserUuid || userInfo?.uuid,
+        activeHomeUserUuid: activeHomeUuid,
         activeHomeUserTitle:
           overrideProfile?.title || plexAccount?.activeHomeUserTitle || userInfo?.title || userInfo?.username,
         homeUsers: discoveredHomeUsers,
+        accountScope,
         connectedAt: plexAccount?.connectedAt || Date.now(),
         lastSyncedAt: Date.now(),
       };
 
-      applyPlexSyncResults(accountState, scannedConfigs, allMedia);
+      applyPlexSyncResults(accountState, scannedConfigs, allMedia, syncResults);
 
       if (discoveryRes.servers.length === 0) {
         onFeedback(
@@ -520,55 +535,200 @@ export const PlexSourcePanel: React.FC<PlexSourcePanelProps> = ({
                 No hay servidores propios ni compartidos en esta cuenta de Plex. Pulsa «Resincronizar ahora» tras activar tu servidor.
               </div>
             ) : (
-              <div className="space-y-2">
-                {autoServers.map((srv) => (
-                  <div
-                    key={srv.id}
-                    className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 p-3.5 rounded-xl bg-[#090B10]/80 border border-white/[0.08]"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        {srv.plexOnline ? (
-                          <Wifi className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                        ) : (
-                          <WifiOff className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                        )}
-                        <span className="font-display text-sm font-semibold text-white truncate">
-                          {srv.name}
-                        </span>
-                        <span
-                          className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
-                            srv.plexOnline
-                              ? 'bg-emerald-500/15 text-emerald-300'
-                              : 'bg-slate-500/20 text-slate-400'
-                          }`}
-                        >
-                          {srv.plexOnline ? 'Online' : 'Offline'}
-                        </span>
-                        <span className="text-[10px] text-slate-400 bg-white/[0.06] px-1.5 py-0.5 rounded">
-                          {srv.plexOwned ? 'Propio' : 'Compartido'}
-                        </span>
-                      </div>
-                      <div className="text-xs text-slate-400 mt-1">
-                        {srv.plexOnline
-                          ? `${srv.plexMovieCount ?? 0} películas · ${srv.plexSeriesCount ?? 0} series`
-                          : srv.statusMessage || 'Sin conexión directa ahora mismo'}
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => toggleSourceEnabled(srv.id)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer shrink-0 ${
-                        srv.enabled
-                          ? 'bg-white/[0.09] hover:bg-white/[0.16] text-white'
-                          : 'bg-white/[0.04] hover:bg-white/[0.1] text-slate-400'
-                      }`}
+              <div className="space-y-3">
+                {autoServers.map((srv) => {
+                  const srvAuditRows = plexAuditRows.filter((r) => r.serverId === srv.id);
+                  const srvLibs = srv.plexLibraries || [];
+                  return (
+                    <div
+                      key={srv.id}
+                      className="rounded-xl bg-[#090B10]/85 border border-[#303846] p-3.5 space-y-3"
                     >
-                      {srv.enabled ? 'Activo' : 'Oculto'}
-                    </button>
-                  </div>
-                ))}
+                      <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {srv.plexOnline ? (
+                              <Wifi className="w-3.5 h-3.5 text-[#65D6A3] shrink-0" />
+                            ) : (
+                              <WifiOff className="w-3.5 h-3.5 text-[#FFD080] shrink-0" />
+                            )}
+                            <span className="font-display text-sm font-semibold text-[#F7F9FC] truncate">
+                              {srv.name}
+                            </span>
+                            <span
+                              className={`text-[11px] font-semibold px-2 py-0.5 rounded ${
+                                srv.plexOnline
+                                  ? 'bg-[#65D6A3]/15 text-[#65D6A3]'
+                                  : 'bg-[#FFD080]/15 text-[#FFD080]'
+                              }`}
+                            >
+                              {srv.plexOnline ? 'Conectado' : 'Sin conexión'}
+                            </span>
+                            <span className="text-[11px] text-[#BCC5D2] bg-[#202632] px-2 py-0.5 rounded">
+                              {srv.plexOwned ? 'Propio' : 'Compartido'}
+                            </span>
+                            {srv.plexConnectionKind && (
+                              <span className="text-[11px] text-[#8CCAFF] bg-[#8CCAFF]/10 px-2 py-0.5 rounded">
+                                {srv.plexConnectionKind === 'http_local'
+                                  ? 'Red local'
+                                  : srv.plexConnectionKind === 'https_relay'
+                                  ? 'Remota (Relay)'
+                                  : 'Remota directa'}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-[#BCC5D2] mt-1">
+                            {srv.plexOnline
+                              ? `${srv.plexMovieCount ?? 0} películas · ${srv.plexSeriesCount ?? 0} series`
+                              : srv.statusMessage || 'Sin conexión ahora mismo (se conserva la caché local)'}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {plexAccount?.authToken && (
+                            <button
+                              type="button"
+                              disabled={syncBusy}
+                              onClick={() => void runFullPlexDiscovery(plexAccount.authToken)}
+                              className="px-3 py-1.5 rounded-lg bg-[#202632] hover:bg-[#303846] text-xs font-medium text-[#F7F9FC] cursor-pointer disabled:opacity-50"
+                            >
+                              Revisar biblioteca
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => toggleSourceEnabled(srv.id)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                              srv.enabled
+                                ? 'bg-[#F7F9FC] text-[#10141C] hover:bg-[#F7F9FC]/90'
+                                : 'bg-[#202632] text-[#BCC5D2] hover:bg-[#303846]'
+                            }`}
+                          >
+                            {srv.enabled ? 'Activo' : 'Oculto'}
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Per-library selection & diagnostic counts (Recibidos / Guardados / Visibles / Pendientes) */}
+                      {(srvLibs.length > 0 || srvAuditRows.length > 0) && (
+                        <div className="space-y-2 pt-2 border-t border-[#303846]">
+                          <div className="text-[11px] font-semibold text-[#BCC5D2]">
+                            Bibliotecas detectadas (unidades separadas por tipo)
+                          </div>
+                          <div className="space-y-1.5">
+                            {(srvLibs.length > 0
+                              ? srvLibs.map((lib) => ({
+                                  lib,
+                                  audit: srvAuditRows.find((r) => r.sectionKey === lib.sectionKey),
+                                }))
+                              : srvAuditRows.map((audit) => ({
+                                  lib: {
+                                    sectionKey: audit.sectionKey,
+                                    title: audit.sectionTitle,
+                                    type:
+                                      audit.unit === 'series'
+                                        ? ('show' as const)
+                                        : audit.unit === 'vídeos personales'
+                                        ? ('home_video' as const)
+                                        : ('movie' as const),
+                                    selected: audit.selected,
+                                    lastStatus: audit.status,
+                                  },
+                                  audit,
+                                }))
+                            ).map(({ lib, audit }) => {
+                              const unsupported = lib.type === 'artist' || lib.type === 'photo' || lib.type === 'other';
+                              const status = audit?.status || lib.lastStatus || (lib.selected ? 'ok' : 'unselected');
+                              const statusLabel: Record<string, string> = {
+                                ok: 'Completa',
+                                no_permissions: 'Sin permisos',
+                                unselected: 'No seleccionada',
+                                unsupported: 'No soportada',
+                                empty: 'Vacía',
+                                offline: 'Sin conexión',
+                                incomplete: 'Incompleta',
+                              };
+                              const unitLabel =
+                                audit?.unit ||
+                                (lib.type === 'show'
+                                  ? 'series'
+                                  : lib.type === 'home_video'
+                                  ? 'vídeos personales'
+                                  : unsupported
+                                  ? 'no soportado'
+                                  : 'películas');
+                              return (
+                                <div
+                                  key={lib.sectionKey}
+                                  className="rounded-lg bg-[#141821] border border-[#303846]/70 px-3 py-2.5 flex flex-col gap-1.5"
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <label className="inline-flex items-center gap-2 text-xs text-[#F7F9FC] font-medium cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        disabled={unsupported}
+                                        checked={lib.selected && !unsupported}
+                                        onChange={() => togglePlexSectionSelection(srv.id, lib.sectionKey)}
+                                        className="w-4 h-4 accent-[#8CCAFF] cursor-pointer disabled:opacity-40"
+                                      />
+                                      <span>{lib.title}</span>
+                                      <span className="text-[11px] text-[#BCC5D2]">({unitLabel})</span>
+                                    </label>
+                                    <span
+                                      className={`text-[11px] font-semibold px-2 py-0.5 rounded ${
+                                        status === 'ok'
+                                          ? 'bg-[#65D6A3]/15 text-[#65D6A3]'
+                                          : status === 'incomplete' || status === 'offline'
+                                          ? 'bg-[#FFD080]/15 text-[#FFD080]'
+                                          : status === 'no_permissions'
+                                          ? 'bg-[#FF9292]/15 text-[#FF9292]'
+                                          : 'bg-[#202632] text-[#BCC5D2]'
+                                      }`}
+                                    >
+                                      {statusLabel[status] || status}
+                                    </span>
+                                  </div>
+
+                                  {audit && !unsupported && (
+                                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] text-[#BCC5D2] pt-1">
+                                      <div>
+                                        Recibidos:{' '}
+                                        <strong className="text-[#F7F9FC] font-mono">
+                                          {audit.receivedRaw}
+                                          {audit.reportedTotal !== undefined ? `/${audit.reportedTotal}` : ''}
+                                        </strong>
+                                      </div>
+                                      <div>
+                                        Guardados:{' '}
+                                        <strong className="text-[#F7F9FC] font-mono">{audit.savedCount}</strong>
+                                      </div>
+                                      <div>
+                                        Visibles:{' '}
+                                        <strong className="text-[#8CCAFF] font-mono">
+                                          {audit.visibleUnfilteredCount}
+                                        </strong>
+                                      </div>
+                                      <div>
+                                        Pendientes:{' '}
+                                        <strong
+                                          className={`font-mono ${
+                                            audit.pendingCount > 0 ? 'text-[#FFD080]' : 'text-[#65D6A3]'
+                                          }`}
+                                        >
+                                          {audit.pendingCount}
+                                        </strong>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>

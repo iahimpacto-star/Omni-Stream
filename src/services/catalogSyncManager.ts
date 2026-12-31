@@ -7,6 +7,7 @@ import type {
   UserProfile,
 } from '../types/media';
 import { syncIptvSource, syncPlexSource, syncStremioSource } from './sourceConnectors';
+import type { SyncPlexServerFullResult } from './plexCatalogEngine';
 
 export const MIN_AUTO_SYNC_INTERVAL_MS = 2 * 60 * 1000; // 2 minutes deduplication window
 export const EPG_PAST_WINDOW_HOURS = 12;
@@ -31,6 +32,7 @@ export interface ProviderSyncOutcome {
   addedCount: number;
   updatedCount: number;
   removedCount: number;
+  plexSyncResult?: SyncPlexServerFullResult;
   error?: string;
   syncedAt: number;
 }
@@ -360,6 +362,7 @@ export class CatalogSyncManager {
         let fetchedMedia: MediaItem[] | undefined;
         let fetchedChannels: LiveChannel[] | undefined;
         let fetchedEpg: EpgProgram[] | undefined;
+        let plexSyncResult: SyncPlexServerFullResult | undefined;
 
         if (options.customSyncSource) {
           const res = await options.customSyncSource(source);
@@ -369,7 +372,25 @@ export class CatalogSyncManager {
           fetchedEpg = res.epg;
         } else if (source.type === 'plex') {
           const res = await syncPlexSource(source, options.corsProxyUrl);
-          if (!res.ok) throw new Error(res.message || 'Servidor Plex no accesible');
+          plexSyncResult = res.plexSyncResult;
+          if (!res.ok) {
+            if (plexSyncResult?.serverRevoked) {
+              // Revocation must still propagate so revoked items are hidden immediately
+              const revOutcome: ProviderSyncOutcome = {
+                sourceId: source.id,
+                ok: false,
+                offline: false,
+                addedCount: 0,
+                updatedCount: 0,
+                removedCount: 0,
+                plexSyncResult,
+                error: res.message,
+                syncedAt: Date.now(),
+              };
+              options.onProviderDataReady?.(revOutcome);
+            }
+            throw new Error(res.message || 'Servidor Plex no accesible');
+          }
           fetchedMedia = res.media;
         } else if (source.type === 'iptv') {
           const res = await syncIptvSource(source, options.corsProxyUrl);
@@ -425,6 +446,7 @@ export class CatalogSyncManager {
           addedCount: (mediaDiff?.addedCount || 0) + (chDiff?.addedCount || 0),
           updatedCount: (mediaDiff?.updatedCount || 0) + (chDiff?.updatedCount || 0),
           removedCount: (mediaDiff?.removedCount || 0) + (chDiff?.removedCount || 0),
+          plexSyncResult,
           syncedAt: now,
         };
 

@@ -29,13 +29,18 @@ import {
   getReleaseState,
   isLowQualityStream,
 } from '../utils/qualityRanker';
+import { classifyCastilianLanguage } from '../services/playbackDecisionEngine';
 import { GridSkeleton, HeroSkeleton } from './CatalogSkeletons';
 import { HeroBanner } from './HeroBanner';
 import { KeylessSpanishBanner } from './KeylessSpanishBanner';
 import { MediaArtwork, SOURCE_TYPE_META } from './MediaArtwork';
 
+type PlexAudioFilter = 'all' | 'confirmed_castilian' | 'pending_verification';
+
 interface LibraryViewProps {
   kind: MediaKind;
+  initialPlexFullLibrary?: { enabled: boolean; sectionKey?: string } | null;
+  onConsumeInitialPlexShortcut?: () => void;
   onSelectMedia: (item: MediaItem) => void;
   onPlayMedia: (item: MediaItem, source?: StreamSource) => void;
   onOpenUpcoming?: () => void;
@@ -76,6 +81,7 @@ interface LibraryPosterCardProps {
   isWatched: boolean;
   watchedEpCount: number;
   progressPct: number;
+  plexStatusNotice?: string;
   tmdbApiKey: string;
   language: string;
   region: string;
@@ -90,6 +96,7 @@ const LibraryPosterCard: React.FC<LibraryPosterCardProps> = React.memo(
     isWatched,
     watchedEpCount,
     progressPct,
+    plexStatusNotice,
     tmdbApiKey,
     language,
     region,
@@ -174,11 +181,11 @@ const LibraryPosterCard: React.FC<LibraryPosterCardProps> = React.memo(
           <h3 className="text-[13px] font-medium text-[#E6E6E6] group-hover:text-white truncate leading-snug">
             {item.title}
           </h3>
-          <div className="flex items-center gap-1.5 text-[11px] text-[#808080] mt-0.5">
-            <span className="tabular-nums">{item.year}</span>
+          <div className="flex items-center gap-1.5 text-[11px] text-[#BCC5D2] md:text-[#808080] mt-0.5">
+            {item.year > 1900 && <span className="tabular-nums">{item.year}</span>}
             {item.rating > 0 && (
               <>
-                <span aria-hidden="true">·</span>
+                {item.year > 1900 && <span aria-hidden="true">·</span>}
                 <span className="text-[#FFD700] font-medium tabular-nums">★ {item.rating.toFixed(1)}</span>
               </>
             )}
@@ -189,6 +196,11 @@ const LibraryPosterCard: React.FC<LibraryPosterCardProps> = React.memo(
               </>
             )}
           </div>
+          {plexStatusNotice && (
+            <div className="mt-1 text-[11px] text-[#FFD080] truncate" title={plexStatusNotice}>
+              {plexStatusNotice}
+            </div>
+          )}
         </div>
       </button>
     );
@@ -197,6 +209,8 @@ const LibraryPosterCard: React.FC<LibraryPosterCardProps> = React.memo(
 
 export const LibraryView: React.FC<LibraryViewProps> = ({
   kind,
+  initialPlexFullLibrary,
+  onConsumeInitialPlexShortcut,
   onSelectMedia,
   onPlayMedia,
   onOpenUpcoming,
@@ -211,6 +225,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     series,
     allMovieGroups,
     allSeriesGroups,
+    plexAuditRows,
     discoverLoading,
     enrichMediaItem,
   } = useMediaStore();
@@ -221,24 +236,49 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     [vodGroups]
   );
 
-  const [availabilityScope, setAvailabilityScope] = useState<'all' | 'mine'>(() =>
-    baseItems.some((item) => item.sources.length > 0) ? 'mine' : 'all'
+  const [availabilityScope, setAvailabilityScope] = useState<'all' | 'mine' | 'plex_full'>(() =>
+    initialPlexFullLibrary?.enabled
+      ? 'plex_full'
+      : baseItems.some((item) => item.sources.length > 0)
+        ? 'mine'
+        : 'all'
   );
-  const userToggledScopeRef = useRef(false);
-  const [sourceType, setSourceType] = useState<'all' | SourceType>('all');
+  const [plexAudioFilter, setPlexAudioFilter] = useState<PlexAudioFilter>('all');
+  const [plexSectionFilter, setPlexSectionFilter] = useState<string>(
+    initialPlexFullLibrary?.sectionKey || 'all'
+  );
+  const userToggledScopeRef = useRef(Boolean(initialPlexFullLibrary?.enabled));
+  const [sourceType, setSourceType] = useState<'all' | SourceType>(
+    initialPlexFullLibrary?.enabled ? 'plex' : 'all'
+  );
   const [genre, setGenre] = useState<string>('all');
   const [year, setYear] = useState<string>('all');
   const [quality, setQuality] = useState<'all' | '4K' | 'HD'>('all');
   const [status, setStatus] = useState<'all' | 'unwatched' | 'watched' | 'in_progress'>('all');
   const [collectionId, setCollectionId] = useState<string>('all');
   const [search, setSearch] = useState('');
-  const [sortBy, setSortBy] = useState<LibrarySortBy>('added');
+  const [sortBy, setSortBy] = useState<LibrarySortBy>(
+    initialPlexFullLibrary?.enabled ? 'title_asc' : 'added'
+  );
   const [viewMode, setViewMode] = useState<LibraryViewMode>('grid');
   const [gridDensity, setGridDensity] = useState<GridDensity>('md');
   const [gridWidth, setGridWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? Math.min(1376, window.innerWidth - 64) : 1280
   );
   const widthMeasureRef = useRef<HTMLDivElement | null>(null);
+
+  // Consume deep-link shortcut into "Plex · Biblioteca completa"
+  useEffect(() => {
+    if (initialPlexFullLibrary?.enabled) {
+      userToggledScopeRef.current = true;
+      setAvailabilityScope('plex_full');
+      setSourceType('plex');
+      setPlexAudioFilter('all');
+      setPlexSectionFilter(initialPlexFullLibrary.sectionKey || 'all');
+      setSortBy('title_asc');
+      onConsumeInitialPlexShortcut?.();
+    }
+  }, [initialPlexFullLibrary, onConsumeInitialPlexShortcut]);
 
   useEffect(() => {
     const el = widthMeasureRef.current;
@@ -300,12 +340,89 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     }
   }, [availableInMineCount, availabilityScope]);
 
+  const plexSectionsForKind = useMemo(
+    () =>
+      plexAuditRows.filter(
+        (r) =>
+          r.selected &&
+          (kind === 'series' ? r.unit === 'series' : r.unit !== 'series')
+      ),
+    [plexAuditRows, kind]
+  );
+
+  const plexFullCounts = useMemo(() => {
+    const plexItems = baseItems.filter((item) =>
+      item.sources.some((s) => s.sourceType === 'plex')
+    );
+    let confirmed = 0;
+    let pending = 0;
+    for (const item of plexItems) {
+      const pSources = item.sources.filter((s) => s.sourceType === 'plex');
+      const hasConfirmed = pSources.some(
+        (s) => classifyCastilianLanguage(s, { itemTitle: item.title }).isConfirmedCastilian
+      );
+      const isPending =
+        !hasConfirmed &&
+        pSources.some(
+          (s) =>
+            s.tracksPendingHydration ||
+            classifyCastilianLanguage(s, { itemTitle: item.title }).status === 'unknown'
+        );
+      if (hasConfirmed) confirmed++;
+      if (isPending) pending++;
+    }
+    return { total: plexItems.length, confirmed, pending };
+  }, [baseItems]);
+
+  const getPlexItemStatusNotice = (item: MediaItem): string | undefined => {
+    if (availabilityScope !== 'plex_full') return undefined;
+    const pSources = item.sources.filter((s) => s.sourceType === 'plex');
+    if (pSources.length === 0) return undefined;
+    const evals = pSources.map((s) =>
+      classifyCastilianLanguage(s, { itemTitle: item.title })
+    );
+    if (evals.some((e) => e.isConfirmedCastilian)) return undefined;
+    if (pSources.some((s) => s.tracksPendingHydration)) {
+      return 'Pendiente de verificar pistas al abrir ficha';
+    }
+    return evals[0]?.reason || 'Sin castellano de España confirmado';
+  };
+
   const scopedItems = useMemo(() => {
+    if (availabilityScope === 'plex_full') {
+      return baseItems.filter((item) => {
+        const pSources = item.sources.filter((s) => s.sourceType === 'plex');
+        if (pSources.length === 0) return false;
+        if (
+          plexSectionFilter !== 'all' &&
+          !pSources.some((s) => s.plexSectionKey === plexSectionFilter)
+        ) {
+          return false;
+        }
+        if (plexAudioFilter === 'confirmed_castilian') {
+          return pSources.some(
+            (s) => classifyCastilianLanguage(s, { itemTitle: item.title }).isConfirmedCastilian
+          );
+        }
+        if (plexAudioFilter === 'pending_verification') {
+          const hasConfirmed = pSources.some(
+            (s) => classifyCastilianLanguage(s, { itemTitle: item.title }).isConfirmedCastilian
+          );
+          if (hasConfirmed) return false;
+          return pSources.some(
+            (s) =>
+              s.tracksPendingHydration ||
+              classifyCastilianLanguage(s, { itemTitle: item.title }).status === 'unknown'
+          );
+        }
+        return true;
+      });
+    }
     if (availabilityScope === 'mine') {
       return baseItems.filter((item) => item.sources.length > 0);
     }
     return baseItems;
-  }, [baseItems, availabilityScope]);
+  }, [baseItems, availabilityScope, plexSectionFilter, plexAudioFilter]);
 
   const availableGenres = useMemo(
     () => Array.from(new Set(scopedItems.flatMap((m) => m.genres))).sort((a, b) => a.localeCompare(b, 'es')),
@@ -428,12 +545,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       <div ref={widthMeasureRef} className="max-w-[1680px] mx-auto px-4 sm:px-10 md:pl-[104px] md:pr-12 pt-4 space-y-5">
         {onOpenTmdbSettings && <KeylessSpanishBanner onOpenTmdbSettings={onOpenTmdbSettings} />}
 
-        {/* Availability Scope Toggle + Group Filters */}
+        {/* Availability Scope Toggle + Plex · Biblioteca completa + Group Filters */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div
             role="group"
             aria-label="Ámbito del catálogo"
-            className="inline-flex items-center gap-1 bg-[#1A1A1A] p-1 rounded-full border border-white/[0.08]"
+            className="inline-flex flex-wrap items-center gap-1 bg-[#141821] md:bg-[#1A1A1A] p-1 rounded-[14px] md:rounded-full border border-[#303846] md:border-white/[0.08]"
           >
             <button
               type="button"
@@ -442,10 +559,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 setAvailabilityScope('all');
                 setSourceType('all');
               }}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
+              className={`min-h-[38px] px-3.5 py-1.5 rounded-[10px] md:rounded-full text-xs font-semibold transition-colors cursor-pointer ${
                 availabilityScope === 'all'
-                  ? 'bg-white text-[#0D0D0D]'
-                  : 'text-[#B3B3B3] hover:text-white'
+                  ? 'bg-[#F7F9FC] text-[#10141C]'
+                  : 'text-[#BCC5D2] hover:text-white'
               }`}
             >
               Todo el catálogo ({baseItems.length.toLocaleString('es-ES')})
@@ -455,14 +572,32 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               onClick={() => {
                 userToggledScopeRef.current = true;
                 setAvailabilityScope('mine');
+                if (sourceType === 'plex') setSourceType('all');
               }}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
+              className={`min-h-[38px] px-3.5 py-1.5 rounded-[10px] md:rounded-full text-xs font-semibold transition-colors cursor-pointer ${
                 availabilityScope === 'mine'
-                  ? 'bg-white text-[#0D0D0D]'
-                  : 'text-[#B3B3B3] hover:text-white'
+                  ? 'bg-[#F7F9FC] text-[#10141C]'
+                  : 'text-[#BCC5D2] hover:text-white'
               }`}
             >
               Mis fuentes / IPTV ({availableInMineCount.toLocaleString('es-ES')})
+            </button>
+            <button
+              type="button"
+              data-testid="plex-full-library-tab"
+              onClick={() => {
+                userToggledScopeRef.current = true;
+                setAvailabilityScope('plex_full');
+                setSourceType('plex');
+                setSortBy('title_asc');
+              }}
+              className={`min-h-[38px] px-3.5 py-1.5 rounded-[10px] md:rounded-full text-xs font-semibold transition-colors cursor-pointer ${
+                availabilityScope === 'plex_full'
+                  ? 'bg-[#8CCAFF] text-[#10141C]'
+                  : 'text-[#8CCAFF] hover:text-white'
+              }`}
+            >
+              Plex · Biblioteca completa ({plexFullCounts.total.toLocaleString('es-ES')})
             </button>
           </div>
 
@@ -500,6 +635,82 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             )}
           </div>
         </div>
+
+        {/* Plex · Biblioteca completa — Filtros explícitos de audio y biblioteca */}
+        {availabilityScope === 'plex_full' && (
+          <div
+            data-testid="plex-full-library-filters"
+            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-[16px] bg-[#141821] md:bg-[#1A1A1A] border border-[#303846] md:border-white/[0.08]"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold text-[#F7F9FC] mr-1">
+                Plex · Biblioteca completa:
+              </span>
+              {(
+                [
+                  { id: 'all', label: 'Todo el catálogo', count: plexFullCounts.total },
+                  {
+                    id: 'confirmed_castilian',
+                    label: 'Castellano confirmado',
+                    count: plexFullCounts.confirmed,
+                  },
+                  {
+                    id: 'pending_verification',
+                    label: 'Pendiente de verificar',
+                    count: plexFullCounts.pending,
+                  },
+                ] as const
+              ).map((opt) => {
+                const active = plexAudioFilter === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setPlexAudioFilter(opt.id)}
+                    className={`min-h-[36px] px-3.5 py-1.5 rounded-[12px] text-xs font-semibold transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#F7F9FC] text-[#10141C]'
+                        : 'bg-[#202632] md:bg-[#242424] text-[#BCC5D2] hover:text-[#F7F9FC]'
+                    }`}
+                  >
+                    {opt.label}
+                    <span
+                      className={`ml-1.5 font-mono text-[11px] tabular-nums ${
+                        active ? 'text-[#10141C]/70' : 'text-[#BCC5D2]/70'
+                      }`}
+                    >
+                      ({opt.count.toLocaleString('es-ES')})
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {plexSectionsForKind.length > 0 && (
+              <div className="flex items-center gap-2">
+                <label
+                  htmlFor="plex-section-select"
+                  className="text-xs text-[#BCC5D2] whitespace-nowrap"
+                >
+                  Biblioteca:
+                </label>
+                <select
+                  id="plex-section-select"
+                  value={plexSectionFilter}
+                  onChange={(e) => setPlexSectionFilter(e.target.value)}
+                  className="min-h-[36px] px-3 py-1.5 rounded-[12px] bg-[#202632] md:bg-[#242424] border border-[#303846] md:border-white/[0.1] text-xs text-[#F7F9FC] focus:outline-none focus:border-[#8CCAFF]"
+                >
+                  <option value="all">Todas las bibliotecas ({plexSectionsForKind.length})</option>
+                  {plexSectionsForKind.map((sec) => (
+                    <option key={`${sec.machineIdentifier}:${sec.sectionKey}`} value={sec.sectionKey}>
+                      {sec.sectionTitle} ({sec.savedCount.toLocaleString('es-ES')})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Source Quick Tabs + Search + Density */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -772,6 +983,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           isWatched={isWatched}
                           watchedEpCount={watchedEpCount}
                           progressPct={pct}
+                          plexStatusNotice={getPlexItemStatusNotice(item)}
                           tmdbApiKey={state.settings.tmdbApiKey}
                           language={state.settings.language || 'es-ES'}
                           region={state.settings.region || 'ES'}

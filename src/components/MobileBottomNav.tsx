@@ -39,7 +39,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
       className="fixed inset-x-0 bottom-0 z-40 pointer-events-none flex justify-center px-5"
       style={{ paddingBottom: 'calc(0.65rem + env(safe-area-inset-bottom, 0px))' }}
     >
-      <div className="pointer-events-auto w-full max-w-[400px] h-[64px] rounded-full bg-[#181818]/88 backdrop-blur-2xl border border-white/[0.12] shadow-[0_14px_42px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(255,255,255,0.12)] px-1.5 grid grid-cols-5 items-center gap-0.5">
+      <div className="pointer-events-auto w-full max-w-[400px] h-[64px] rounded-full bg-[#141821]/95 backdrop-blur-2xl border border-[#303846] shadow-[0_14px_36px_rgba(0,0,0,0.68)] px-1.5 grid grid-cols-5 items-center gap-0.5">
         {items.map((item) => {
           const Icon = item.icon;
           const active =
@@ -59,15 +59,15 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                 else onSelectTab(item.id);
               }}
               aria-current={active ? 'page' : undefined}
-              className={`h-[50px] flex flex-col items-center justify-center gap-1 rounded-full transition-all duration-[220ms] ease-[cubic-bezier(0.2,0,0,1)] cursor-pointer ${
+              className={`min-h-[48px] h-[52px] flex flex-col items-center justify-center gap-1 rounded-full transition-all duration-[200ms] ease-[cubic-bezier(0.2,0,0,1)] cursor-pointer ${
                 isLiveActive
-                  ? 'bg-[#E5A00D]/20 text-[#F59E0B]'
+                  ? 'bg-[#FFBE45]/20 text-[#FFBE45]'
                   : active
-                  ? 'bg-white/[0.15] text-[#F5F7F8]'
-                  : 'text-[#969CA3] hover:text-white'
+                  ? 'bg-[#8CCAFF]/18 text-[#8CCAFF]'
+                  : 'text-[#BCC5D2] hover:text-[#F7F9FC]'
               }`}
             >
-              <Icon className="w-[21px] h-[21px]" />
+              <Icon className="w-[22px] h-[22px]" />
               <span className="text-[11px] font-medium leading-none tracking-tight">
                 {item.label}
               </span>
